@@ -10,6 +10,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -55,22 +57,23 @@ export function ResultsDashboard({ runId }: ResultsDashboardProps) {
 
   if (isLoading || !run) {
     return (
-      <Card>
-        <CardContent className="p-8">
-          <div className="animate-pulse space-y-4">
-            <div className="h-4 w-1/3 bg-muted rounded" />
-            <div className="h-4 w-1/2 bg-muted rounded" />
-          </div>
-        </CardContent>
-      </Card>
+      <div className="space-y-6">
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-6">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <Skeleton key={i} className="h-20 rounded-lg" />
+          ))}
+        </div>
+        <Skeleton className="h-10 w-full max-w-sm rounded-md" />
+        <Skeleton className="h-[500px] w-full rounded-lg" />
+      </div>
     );
   }
 
-  const matched = run.transactions.filter((t: TransactionItem) => t.matchStatus === "MATCHED");
-  const unmatchedLedger = run.transactions.filter((t: TransactionItem) => t.matchStatus === "UNMATCHED_LEDGER");
-  const unmatchedBank = run.transactions.filter((t: TransactionItem) => t.matchStatus === "UNMATCHED_BANK");
-  const verified = run.transactions.filter((t: TransactionItem) => t.matchStatus === "MANUALLY_VERIFIED");
-  const needsReview = run.transactions.filter((t: TransactionItem) => t.matchStatus === "NEEDS_REVIEW");
+  const matched = run.transactions.filter((t) => t.matchStatus === "MATCHED");
+  const unmatchedLedger = run.transactions.filter((t) => t.matchStatus === "UNMATCHED_LEDGER");
+  const unmatchedBank = run.transactions.filter((t) => t.matchStatus === "UNMATCHED_BANK");
+  const verified = run.transactions.filter((t) => t.matchStatus === "MANUALLY_VERIFIED");
+  const needsReview = run.transactions.filter((t) => t.matchStatus === "NEEDS_REVIEW");
 
   const stats = {
     total: run.totalLedger + run.totalBank,
@@ -83,7 +86,7 @@ export function ResultsDashboard({ runId }: ResultsDashboardProps) {
 
   const allTransactions = run.transactions;
 
-  const filteredTransactions = allTransactions.filter((t: TransactionItem) => {
+  const filteredTransactions = allTransactions.filter((t) => {
     const matchesSearch = searchTerm
       ? JSON.stringify(t.rawData).toLowerCase().includes(searchTerm.toLowerCase())
       : true;
@@ -92,7 +95,10 @@ export function ResultsDashboard({ runId }: ResultsDashboardProps) {
     return matchesSearch && matchesStatus;
   });
 
-  const handleUpdateStatus = (transactionId: string, status: "MANUALLY_VERIFIED" | "NEEDS_REVIEW") => {
+  const handleUpdateStatus = (
+    transactionId: string,
+    status: "MANUALLY_VERIFIED" | "NEEDS_REVIEW"
+  ) => {
     updateStatus.mutate({
       reconciliationRunId: runId,
       transactionId,
@@ -102,34 +108,34 @@ export function ResultsDashboard({ runId }: ResultsDashboardProps) {
 
   return (
     <div className="space-y-6">
-      {/* Stats Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-        <StatCard title="Total" value={stats.total} color="default" />
-        <StatCard title="Matched" value={stats.matched} color="green" />
-        <StatCard title="Unmatched Ledger" value={stats.unmatchedLedger} color="red" />
-        <StatCard title="Unmatched Bank" value={stats.unmatchedBank} color="red" />
-        <StatCard title="Verified" value={stats.verified} color="blue" />
-        <StatCard title="Needs Review" value={stats.needsReview} color="orange" />
+      {/* Stat tiles */}
+      <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-6">
+        <StatTile title="Total" value={stats.total} tone="neutral" />
+        <StatTile title="Matched" value={stats.matched} tone="matched" />
+        <StatTile title="Unmatched Ledger" value={stats.unmatchedLedger} tone="unmatched" />
+        <StatTile title="Unmatched Bank" value={stats.unmatchedBank} tone="unmatched" />
+        <StatTile title="Verified" value={stats.verified} tone="verified" />
+        <StatTile title="Needs Review" value={stats.needsReview} tone="review" />
       </div>
 
       {/* Filters */}
-      <div className="flex gap-4">
-        <div className="relative flex-1 max-w-sm">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+      <div className="flex flex-col gap-4 sm:flex-row">
+        <div className="relative max-w-sm flex-1">
+          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
-            placeholder="Search transactions..."
+            placeholder="Search transactions…"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="pl-9"
           />
         </div>
         <Select value={filterStatus} onValueChange={(v) => v && setFilterStatus(v)}>
-          <SelectTrigger className="w-[180px]">
-            <Filter className="h-4 w-4 mr-2" />
+          <SelectTrigger className="w-[200px] cursor-pointer">
+            <Filter className="mr-2 h-4 w-4" />
             <SelectValue placeholder="Filter by status" />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All Status</SelectItem>
+            <SelectItem value="all">All statuses</SelectItem>
             <SelectItem value="MATCHED">Matched</SelectItem>
             <SelectItem value="UNMATCHED_LEDGER">Unmatched Ledger</SelectItem>
             <SelectItem value="UNMATCHED_BANK">Unmatched Bank</SelectItem>
@@ -139,18 +145,18 @@ export function ResultsDashboard({ runId }: ResultsDashboardProps) {
         </Select>
       </div>
 
-      {/* Results Tabs */}
+      {/* Result tabs */}
       <Tabs defaultValue="all">
         <TabsList>
-          <TabsTrigger value="all">
+          <TabsTrigger value="all" className="cursor-pointer">
             All ({allTransactions.length})
           </TabsTrigger>
-          <TabsTrigger value="matched">
-            <CheckCircle className="h-3 w-3 mr-1 text-green-500" />
+          <TabsTrigger value="matched" className="cursor-pointer">
+            <CheckCircle className="mr-1 h-3 w-3 text-state-matched" />
             Matched ({matched.length})
           </TabsTrigger>
-          <TabsTrigger value="unmatched">
-            <AlertTriangle className="h-3 w-3 mr-1 text-red-500" />
+          <TabsTrigger value="unmatched" className="cursor-pointer">
+            <AlertTriangle className="mr-1 h-3 w-3 text-state-unmatched" />
             Unmatched ({unmatchedLedger.length + unmatchedBank.length})
           </TabsTrigger>
         </TabsList>
@@ -183,30 +189,22 @@ export function ResultsDashboard({ runId }: ResultsDashboardProps) {
   );
 }
 
-function StatCard({
-  title,
-  value,
-  color,
-}: {
-  title: string;
-  value: number;
-  color: "default" | "green" | "red" | "blue" | "orange";
-}) {
-  const colorClasses = {
-    default: "bg-muted",
-    green: "bg-green-50 text-green-700 dark:bg-green-950/30 dark:text-green-400",
-    red: "bg-red-50 text-red-700 dark:bg-red-950/30 dark:text-red-400",
-    blue: "bg-blue-50 text-blue-700 dark:bg-blue-950/30 dark:text-blue-400",
-    orange: "bg-orange-50 text-orange-700 dark:bg-orange-950/30 dark:text-orange-400",
+type Tone = "neutral" | "matched" | "unmatched" | "verified" | "review";
+
+function StatTile({ title, value, tone }: { title: string; value: number; tone: Tone }) {
+  const toneClasses: Record<Tone, string> = {
+    neutral: "bg-card text-card-foreground",
+    matched: "bg-state-matched-bg/50 text-state-matched",
+    unmatched: "bg-state-unmatched-bg/50 text-state-unmatched",
+    verified: "bg-state-verified-bg/50 text-state-verified",
+    review: "bg-state-review-bg/50 text-state-review",
   };
 
   return (
-    <Card className={cn(colorClasses[color])}>
-      <CardContent className="p-4">
-        <p className="text-2xl font-bold">{value}</p>
-        <p className="text-xs font-medium opacity-80">{title}</p>
-      </CardContent>
-    </Card>
+    <div className={cn("rounded-lg border border-border p-4", toneClasses[tone])}>
+      <p className="font-mono tabular text-2xl font-semibold leading-none">{value}</p>
+      <p className="mt-1.5 text-xs font-medium opacity-90">{title}</p>
+    </div>
   );
 }
 
@@ -219,30 +217,43 @@ interface TransactionTableProps {
 function TransactionTable({ transactions, onUpdateStatus, isUpdating }: TransactionTableProps) {
   if (transactions.length === 0) {
     return (
-      <Card>
-        <CardContent className="p-8 text-center text-muted-foreground">
-          No transactions found
-        </CardContent>
-      </Card>
+      <Empty className="rounded-lg border border-border">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <Search />
+          </EmptyMedia>
+          <EmptyTitle>No transactions found</EmptyTitle>
+        </EmptyHeader>
+      </Empty>
     );
   }
 
   const firstRow = transactions[0].rawData;
   const columns = Object.keys(firstRow).slice(0, 5);
 
+  // Column names commonly holding numeric/currency data get tabular figures.
+  const isNumericCol = (col: string) =>
+    /amount|amt|balance|debit|credit|value|total|qty|quantity|price/i.test(col);
+
   return (
     <Card>
       <CardContent className="p-0">
-        <ScrollArea className="h-[500px]">
+        {/* data-lenis-prevent keeps this scroller at native 1:1 tracking */}
+        <ScrollArea className="h-[500px]" data-lenis-prevent>
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead>Status</TableHead>
                 <TableHead>Source</TableHead>
                 {columns.map((col) => (
-                  <TableHead key={col}>{col}</TableHead>
+                  <TableHead
+                    key={col}
+                    className={cn(isNumericCol(col) && "text-right")}
+                  >
+                    {col}
+                  </TableHead>
                 ))}
-                <TableHead>Confidence</TableHead>
+                <TableHead className="text-right">Confidence</TableHead>
                 <TableHead>Actions</TableHead>
               </TableRow>
             </TableHeader>
@@ -258,14 +269,20 @@ function TransactionTable({ transactions, onUpdateStatus, isUpdating }: Transact
                       {txn.sourceType}
                     </TableCell>
                     {columns.map((col) => (
-                      <TableCell key={col} className="text-sm">
+                      <TableCell
+                        key={col}
+                        className={cn(
+                          "text-sm",
+                          isNumericCol(col) && "text-right font-mono tabular"
+                        )}
+                      >
                         {String(row[col] ?? "")}
                       </TableCell>
                     ))}
-                    <TableCell className="text-sm">
+                    <TableCell className="text-right font-mono tabular text-sm">
                       {txn.matchConfidence
                         ? `${(parseFloat(txn.matchConfidence.toString()) * 100).toFixed(0)}%`
-                        : "-"}
+                        : "—"}
                     </TableCell>
                     <TableCell>
                       {txn.matchStatus !== "MATCHED" && (
@@ -273,6 +290,7 @@ function TransactionTable({ transactions, onUpdateStatus, isUpdating }: Transact
                           <Button
                             variant="outline"
                             size="sm"
+                            className="cursor-pointer"
                             disabled={isUpdating}
                             onClick={() => onUpdateStatus(txn.id, "MANUALLY_VERIFIED")}
                           >
@@ -281,6 +299,7 @@ function TransactionTable({ transactions, onUpdateStatus, isUpdating }: Transact
                           <Button
                             variant="ghost"
                             size="sm"
+                            className="cursor-pointer"
                             disabled={isUpdating}
                             onClick={() => onUpdateStatus(txn.id, "NEEDS_REVIEW")}
                           >
@@ -302,26 +321,33 @@ function TransactionTable({ transactions, onUpdateStatus, isUpdating }: Transact
 
 function StatusBadge({ status }: { status: string }) {
   const variants: Record<string, { class: string; label: string }> = {
-    MATCHED: { class: "bg-green-100 text-green-800 hover:bg-green-100", label: "Matched" },
+    MATCHED: {
+      class: "bg-state-matched-bg text-state-matched border-transparent",
+      label: "Matched",
+    },
     UNMATCHED_LEDGER: {
-      class: "bg-red-100 text-red-800 hover:bg-red-100",
+      class: "bg-state-unmatched-bg text-state-unmatched border-transparent",
       label: "Unmatched Ledger",
     },
     UNMATCHED_BANK: {
-      class: "bg-red-100 text-red-800 hover:bg-red-100",
+      class: "bg-state-unmatched-bg text-state-unmatched border-transparent",
       label: "Unmatched Bank",
     },
     MANUALLY_VERIFIED: {
-      class: "bg-blue-100 text-blue-800 hover:bg-blue-100",
+      class: "bg-state-verified-bg text-state-verified border-transparent",
       label: "Verified",
     },
     NEEDS_REVIEW: {
-      class: "bg-orange-100 text-orange-800 hover:bg-orange-100",
+      class: "bg-state-review-bg text-state-review border-transparent",
       label: "Needs Review",
     },
   };
 
   const config = variants[status] || { class: "", label: status };
 
-  return <Badge className={config.class}>{config.label}</Badge>;
+  return (
+    <Badge variant="outline" className={config.class}>
+      {config.label}
+    </Badge>
+  );
 }

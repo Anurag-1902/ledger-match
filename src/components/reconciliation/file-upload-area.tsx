@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { Upload, FileSpreadsheet, X } from "lucide-react";
+import { Upload, FileSpreadsheet, X, ArrowLeftRight } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -51,7 +52,7 @@ export function FileUploadArea({ onFilesUploaded, isLoading }: FileUploadAreaPro
         if (type === "ledger") setLedgerFile(file);
         else setBankFile(file);
       } else {
-        alert("Please upload a CSV or XLSX file.");
+        toast.error("Unsupported file type. Please upload a CSV or XLSX file.");
       }
     },
     []
@@ -62,9 +63,12 @@ export function FileUploadArea({ onFilesUploaded, isLoading }: FileUploadAreaPro
     type: "ledger" | "bank"
   ) => {
     const file = e.target.files?.[0];
-    if (file && isValidFile(file)) {
+    if (!file) return;
+    if (isValidFile(file)) {
       if (type === "ledger") setLedgerFile(file);
       else setBankFile(file);
+    } else {
+      toast.error("Unsupported file type. Please upload a CSV or XLSX file.");
     }
   };
 
@@ -86,116 +90,33 @@ export function FileUploadArea({ onFilesUploaded, isLoading }: FileUploadAreaPro
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {/* Ledger Upload */}
-        <div
-          className={cn(
-            "relative border-2 border-dashed rounded-lg p-8 transition-colors",
-            ledgerFile
-              ? "border-green-500 bg-green-50/50 dark:bg-green-950/20"
-              : "border-muted-foreground/25 hover:border-primary/50"
-          )}
+      <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] items-center gap-4 md:gap-2">
+        <Dropzone
+          file={ledgerFile}
+          label="Internal Ledger"
+          hint="Your accounting system export"
           onDragOver={handleDragOver}
           onDrop={(e) => handleDrop(e, "ledger")}
+          onSelect={(e) => handleFileSelect(e, "ledger")}
+          onRemove={() => setLedgerFile(null)}
+        />
+
+        <div
+          className="hidden md:flex h-9 w-9 items-center justify-center rounded-full border border-border bg-muted text-muted-foreground"
+          aria-hidden
         >
-          <input
-            type="file"
-            accept=".csv,.xlsx,.xls"
-            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-            onChange={(e) => handleFileSelect(e, "ledger")}
-          />
-          <div className="text-center space-y-3">
-            {ledgerFile ? (
-              <>
-                <FileSpreadsheet className="h-10 w-10 text-green-500 mx-auto" />
-                <div>
-                  <p className="font-medium text-green-700">{ledgerFile.name}</p>
-                  <p className="text-sm text-green-600">
-                    {(ledgerFile.size / 1024).toFixed(1)} KB
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="relative z-10"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setLedgerFile(null);
-                  }}
-                >
-                  <X className="h-4 w-4 mr-1" />
-                  Remove
-                </Button>
-              </>
-            ) : (
-              <>
-                <Upload className="h-10 w-10 text-muted-foreground mx-auto" />
-                <div>
-                  <p className="font-medium">Internal Ledger Export</p>
-                  <p className="text-sm text-muted-foreground mt-1">
-                    Drag and drop or click to select CSV/XLSX
-                  </p>
-                </div>
-              </>
-            )}
-          </div>
+          <ArrowLeftRight className="h-4 w-4" />
         </div>
 
-        {/* Bank Statement Upload */}
-        <div
-          className={cn(
-            "relative border-2 border-dashed rounded-lg p-8 transition-colors",
-            bankFile
-              ? "border-green-500 bg-green-50/50 dark:bg-green-950/20"
-              : "border-muted-foreground/25 hover:border-primary/50"
-          )}
+        <Dropzone
+          file={bankFile}
+          label="Bank Statement"
+          hint="Export from your bank portal"
           onDragOver={handleDragOver}
           onDrop={(e) => handleDrop(e, "bank")}
-        >
-          <input
-            type="file"
-            accept=".csv,.xlsx,.xls"
-            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-            onChange={(e) => handleFileSelect(e, "bank")}
-          />
-          <div className="text-center space-y-3">
-            {bankFile ? (
-              <>
-                <FileSpreadsheet className="h-10 w-10 text-green-500 mx-auto" />
-                <div>
-                  <p className="font-medium text-green-700">{bankFile.name}</p>
-                  <p className="text-sm text-green-600">
-                    {(bankFile.size / 1024).toFixed(1)} KB
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="relative z-10"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setBankFile(null);
-                  }}
-                >
-                  <X className="h-4 w-4 mr-1" />
-                  Remove
-                </Button>
-              </>
-            ) : (
-              <>
-                <Upload className="h-10 w-10 text-muted-foreground mx-auto" />
-                <div>
-                  <p className="font-medium">Bank Statement Export</p>
-                  <p className="text-sm text-muted-foreground mt-1">
-                    Drag and drop or click to select CSV/XLSX
-                  </p>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
+          onSelect={(e) => handleFileSelect(e, "bank")}
+          onRemove={() => setBankFile(null)}
+        />
       </div>
 
       {ledgerFile && bankFile && (
@@ -203,13 +124,91 @@ export function FileUploadArea({ onFilesUploaded, isLoading }: FileUploadAreaPro
           <Button
             onClick={handleSubmit}
             disabled={!canSubmit}
-            className="w-full md:w-auto"
+            className="w-full md:w-auto cursor-pointer"
             size="lg"
           >
-            {isLoading ? "Parsing files..." : "Upload & Parse Files"}
+            {isLoading ? "Parsing files…" : "Upload & parse files"}
           </Button>
         </div>
       )}
+    </div>
+  );
+}
+
+interface DropzoneProps {
+  file: File | null;
+  label: string;
+  hint: string;
+  onDragOver: (e: React.DragEvent) => void;
+  onDrop: (e: React.DragEvent) => void;
+  onSelect: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onRemove: () => void;
+}
+
+function Dropzone({
+  file,
+  label,
+  hint,
+  onDragOver,
+  onDrop,
+  onSelect,
+  onRemove,
+}: DropzoneProps) {
+  return (
+    <div
+      className={cn(
+        "relative rounded-lg border border-dashed p-8 transition-colors",
+        file
+          ? "border-state-matched bg-state-matched-bg/40"
+          : "border-border hover:border-primary/60"
+      )}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+    >
+      <input
+        type="file"
+        accept=".csv,.xlsx,.xls"
+        className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+        onChange={onSelect}
+        aria-label={`Upload ${label}`}
+      />
+      <div className="space-y-3 text-center">
+        {file ? (
+          <>
+            <FileSpreadsheet className="mx-auto h-10 w-10 text-state-matched" />
+            <div>
+              <p className="truncate font-medium text-foreground">{file.name}</p>
+              <p className="mt-0.5 font-mono tabular text-xs text-muted-foreground">
+                {(file.size / 1024).toFixed(1)} KB
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="relative z-10 cursor-pointer"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemove();
+              }}
+            >
+              <X className="mr-1 h-4 w-4" />
+              Remove
+            </Button>
+          </>
+        ) : (
+          <>
+            <Upload className="mx-auto h-10 w-10 text-muted-foreground" />
+            <div>
+              <p className="font-medium text-foreground">{label}</p>
+              <p className="mt-1 text-sm text-muted-foreground">{hint}</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Drag & drop or click to select CSV / XLSX
+              </p>
+            </div>
+          </>
+        )}
+      </div>
     </div>
   );
 }
