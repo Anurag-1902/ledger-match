@@ -2,17 +2,27 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { FileText, Upload, CheckCircle } from "lucide-react";
+import {
+  FileText,
+  Upload,
+  CheckCircle,
+  ArrowLeftRight,
+  History,
+  ScrollText,
+  Check,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from "@/components/ui/empty";
 import { trpc } from "@/lib/trpc";
 import { toast } from "sonner";
 import { FileUploadArea } from "@/components/reconciliation/file-upload-area";
 import { ColumnMappingModal } from "@/components/reconciliation/column-mapping-modal";
 import { ResultsDashboard } from "@/components/reconciliation/results-dashboard";
 import { AuditTrail } from "@/components/reconciliation/audit-trail";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/hooks/use-auth";
+import { cn } from "@/lib/utils";
 
 export default function Home() {
   const { session, isLoading: isAuthLoading } = useAuth();
@@ -26,8 +36,8 @@ export default function Home() {
 
   if (isAuthLoading) {
     return (
-      <div className="min-h-screen bg-background flex items-center justify-center">
-        <div className="animate-pulse h-4 w-32 bg-muted rounded" />
+      <div className="flex min-h-screen items-center justify-center bg-background">
+        <Skeleton className="h-4 w-32" />
       </div>
     );
   }
@@ -39,8 +49,11 @@ export default function Home() {
   return <DashboardContent />;
 }
 
+type NavKey = "reconcile" | "history" | "audit";
+type Step = "upload" | "mapping" | "results";
+
 function DashboardContent() {
-  const [step, setStep] = useState<"upload" | "mapping" | "results">("upload");
+  const [step, setStep] = useState<Step>("upload");
   const [ledgerFile, setLedgerFile] = useState<{ name: string; data: string } | null>(null);
   const [bankFile, setBankFile] = useState<{ name: string; data: string } | null>(null);
   const [parsedData, setParsedData] = useState<{
@@ -49,13 +62,13 @@ function DashboardContent() {
     suggestedMappings: { ledgerColumn: string; bankColumn: string; confidence: number }[];
   } | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState("reconcile");
+  const [activeTab, setActiveTab] = useState<NavKey>("reconcile");
 
   const parseFiles = trpc.reconciliation.parseFiles.useMutation({
     onSuccess: (data) => {
       setParsedData(data);
       setStep("mapping");
-      toast.success("Files parsed successfully. Please review the column mappings.");
+      toast.success("Files parsed. Review the column mappings.");
     },
     onError: (error) => {
       toast.error(error.message);
@@ -66,7 +79,7 @@ function DashboardContent() {
     onSuccess: (data) => {
       setRunId(data.runId);
       setStep("results");
-      toast.success("Reconciliation completed successfully!");
+      toast.success("Reconciliation completed.");
     },
     onError: (error) => {
       toast.error(error.message);
@@ -84,11 +97,7 @@ function DashboardContent() {
 
   const handleMappingConfirm = (mappings: { ledgerColumn: string; bankColumn: string }[]) => {
     if (!ledgerFile || !bankFile) return;
-    runReconciliation.mutate({
-      ledgerFile,
-      bankFile,
-      mappings,
-    });
+    runReconciliation.mutate({ ledgerFile, bankFile, mappings });
   };
 
   const handleReset = () => {
@@ -99,83 +108,149 @@ function DashboardContent() {
     setRunId(null);
   };
 
+  const nav: { key: NavKey; label: string; icon: typeof FileText }[] = [
+    { key: "reconcile", label: "Reconcile", icon: ArrowLeftRight },
+    { key: "history", label: "History", icon: History },
+    { key: "audit", label: "Audit Trail", icon: ScrollText },
+  ];
+
   return (
-    <div className="min-h-screen bg-background">
-      <div className="container mx-auto px-4 py-8">
-        <div className="mb-8">
-          <h1 className="text-3xl font-bold tracking-tight">LedgerMatch</h1>
-          <p className="text-muted-foreground mt-1">
-            Intelligent financial reconciliation platform
-          </p>
-        </div>
+    <div className="min-h-[calc(100vh-4rem)] bg-background">
+      <div className="mx-auto flex max-w-[1400px] flex-col gap-8 px-4 py-8 md:flex-row md:gap-10">
+        {/* Sidebar */}
+        <aside className="md:w-56 md:shrink-0">
+          <div className="mb-6">
+            <h1 className="text-2xl font-medium tracking-[-0.02em]">LedgerMatch</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Financial reconciliation
+            </p>
+          </div>
+          <nav className="flex gap-1 md:flex-col">
+            {nav.map(({ key, label, icon: Icon }) => (
+              <button
+                key={key}
+                onClick={() => setActiveTab(key)}
+                className={cn(
+                  "flex cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  activeTab === key
+                    ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                )}
+                aria-current={activeTab === key ? "page" : undefined}
+              >
+                <Icon className="h-4 w-4" />
+                {label}
+              </button>
+            ))}
+          </nav>
+        </aside>
 
-        <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <TabsList className="mb-6">
-            <TabsTrigger value="reconcile">Reconcile</TabsTrigger>
-            <TabsTrigger value="history">History</TabsTrigger>
-            <TabsTrigger value="audit">Audit Trail</TabsTrigger>
-          </TabsList>
+        {/* Content */}
+        <div className="min-w-0 flex-1">
+          {activeTab === "reconcile" && (
+            <div className="space-y-6">
+              <Stepper current={step} />
 
-          <TabsContent value="reconcile" className="space-y-6">
-            {step === "upload" && (
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <Upload className="h-5 w-5" />
-                    Upload Files
-                  </CardTitle>
-                  <CardDescription>
-                    Upload your internal ledger export and bank statement to begin reconciliation
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <FileUploadArea
-                    onFilesUploaded={handleFilesUploaded}
-                    isLoading={parseFiles.isPending}
-                  />
-                </CardContent>
-              </Card>
-            )}
+              {step === "upload" && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2 text-lg font-medium">
+                      <Upload className="h-5 w-5" />
+                      Upload files
+                    </CardTitle>
+                    <CardDescription>
+                      Provide your internal ledger export and bank statement to begin.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    <FileUploadArea
+                      onFilesUploaded={handleFilesUploaded}
+                      isLoading={parseFiles.isPending}
+                    />
+                  </CardContent>
+                </Card>
+              )}
 
-            {step === "mapping" && parsedData && (
-              <ColumnMappingModal
-                ledgerHeaders={parsedData.ledger.headers}
-                bankHeaders={parsedData.bank.headers}
-                suggestedMappings={parsedData.suggestedMappings}
-                ledgerPreview={parsedData.ledger.preview}
-                bankPreview={parsedData.bank.preview}
-                onConfirm={handleMappingConfirm}
-                onCancel={handleReset}
-                isLoading={runReconciliation.isPending}
-              />
-            )}
+              {step === "mapping" && parsedData && (
+                <ColumnMappingModal
+                  ledgerHeaders={parsedData.ledger.headers}
+                  bankHeaders={parsedData.bank.headers}
+                  suggestedMappings={parsedData.suggestedMappings}
+                  ledgerPreview={parsedData.ledger.preview}
+                  bankPreview={parsedData.bank.preview}
+                  onConfirm={handleMappingConfirm}
+                  onCancel={handleReset}
+                  isLoading={runReconciliation.isPending}
+                />
+              )}
 
-            {step === "results" && runId && (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle className="h-5 w-5 text-green-500" />
-                    <h2 className="text-xl font-semibold">Reconciliation Complete</h2>
+              {step === "results" && runId && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle className="h-5 w-5 text-state-matched" />
+                      <h2 className="text-lg font-medium">Reconciliation complete</h2>
+                    </div>
+                    <Button variant="outline" className="cursor-pointer" onClick={handleReset}>
+                      New reconciliation
+                    </Button>
                   </div>
-                  <Button variant="outline" onClick={handleReset}>
-                    New Reconciliation
-                  </Button>
+                  <ResultsDashboard runId={runId} />
                 </div>
-                <ResultsDashboard runId={runId} />
-              </div>
-            )}
-          </TabsContent>
+              )}
+            </div>
+          )}
 
-          <TabsContent value="history">
-            <HistoryView />
-          </TabsContent>
-
-          <TabsContent value="audit">
-            <AuditTrail />
-          </TabsContent>
-        </Tabs>
+          {activeTab === "history" && <HistoryView />}
+          {activeTab === "audit" && <AuditTrail />}
+        </div>
       </div>
     </div>
+  );
+}
+
+function Stepper({ current }: { current: Step }) {
+  const steps: { key: Step; label: string }[] = [
+    { key: "upload", label: "Upload" },
+    { key: "mapping", label: "Map Columns" },
+    { key: "results", label: "Results" },
+  ];
+  const order: Step[] = ["upload", "mapping", "results"];
+  const currentIdx = order.indexOf(current);
+
+  return (
+    <ol className="flex items-center gap-2 text-sm">
+      {steps.map((s, i) => {
+        const done = i < currentIdx;
+        const active = i === currentIdx;
+        return (
+          <li key={s.key} className="flex items-center gap-2">
+            <span
+              className={cn(
+                "flex h-6 w-6 items-center justify-center rounded-full border font-mono tabular text-xs transition-colors",
+                done && "border-primary bg-primary text-primary-foreground",
+                active && "border-primary text-primary",
+                !done && !active && "border-border text-muted-foreground"
+              )}
+            >
+              {done ? <Check className="h-3.5 w-3.5" /> : i + 1}
+            </span>
+            <span
+              className={cn(
+                "font-medium",
+                active ? "text-foreground" : "text-muted-foreground"
+              )}
+            >
+              {s.label}
+            </span>
+            {i < steps.length - 1 && (
+              <span className="mx-1 h-px w-8 bg-border" aria-hidden />
+            )}
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -197,65 +272,84 @@ function HistoryView() {
 
   if (isLoading) {
     return (
-      <Card>
-        <CardContent className="p-8 text-center">
-          <div className="animate-pulse h-4 w-32 bg-muted rounded mx-auto" />
-        </CardContent>
-      </Card>
+      <div className="space-y-3">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <Skeleton key={i} className="h-20 w-full rounded-lg" />
+        ))}
+      </div>
     );
   }
 
   if (!runs || runs.length === 0) {
     return (
-      <Card>
-        <CardContent className="p-8 text-center">
-          <FileText className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-          <h3 className="text-lg font-medium">No reconciliation runs yet</h3>
-          <p className="text-muted-foreground mt-1">
-            Start a new reconciliation to see your history here
-          </p>
-        </CardContent>
-      </Card>
+      <Empty className="rounded-lg border border-border">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <FileText />
+          </EmptyMedia>
+          <EmptyTitle>No reconciliation runs yet</EmptyTitle>
+          <EmptyDescription>
+            Start a new reconciliation to see your history here.
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
     );
   }
 
   return (
-    <div className="space-y-4">
-      {runs.map((run) => (
-        <Card key={run.id}>
-          <CardContent className="p-6">
-            <div className="flex items-center justify-between">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <FileText className="h-4 w-4 text-muted-foreground" />
-                  <span className="font-medium">
-                    {run.ledgerFile} + {run.bankFile}
-                  </span>
-                </div>
-                <p className="text-sm text-muted-foreground">
-                  {new Date(run.createdAt).toLocaleDateString()} by {run.user.name}
-                </p>
+    <div className="overflow-hidden rounded-lg border border-border">
+      <div className="divide-y divide-border">
+        {runs.map((run) => (
+          <div
+            key={run.id}
+            className="flex flex-col gap-3 px-5 py-4 transition-colors hover:bg-muted/50 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-2">
+                <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+                <span className="truncate font-medium">
+                  {run.ledgerFile} + {run.bankFile}
+                </span>
               </div>
-              <div className="flex gap-4 text-sm">
-                <div className="text-center">
-                  <p className="font-medium">{run.totalLedger + run.totalBank}</p>
-                  <p className="text-muted-foreground">Total</p>
-                </div>
-                <div className="text-center">
-                  <p className="font-medium text-green-600">{run.matchedCount}</p>
-                  <p className="text-muted-foreground">Matched</p>
-                </div>
-                <div className="text-center">
-                  <p className="font-medium text-red-600">
-                    {run.unmatchedLedgerCount + run.unmatchedBankCount}
-                  </p>
-                  <p className="text-muted-foreground">Unmatched</p>
-                </div>
-              </div>
+              <p className="font-mono tabular text-xs text-muted-foreground">
+                {new Date(run.createdAt).toLocaleDateString()} · {run.user.name}
+              </p>
             </div>
-          </CardContent>
-        </Card>
-      ))}
+            <div className="flex gap-6 text-sm">
+              <Figure label="Total" value={run.totalLedger + run.totalBank} tone="muted" />
+              <Figure label="Matched" value={run.matchedCount} tone="matched" />
+              <Figure
+                label="Unmatched"
+                value={run.unmatchedLedgerCount + run.unmatchedBankCount}
+                tone="unmatched"
+              />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Figure({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: number;
+  tone: "muted" | "matched" | "unmatched";
+}) {
+  const toneClass = {
+    muted: "text-foreground",
+    matched: "text-state-matched",
+    unmatched: "text-state-unmatched",
+  }[tone];
+
+  return (
+    <div className="text-center">
+      <p className={cn("font-mono tabular font-medium", toneClass)}>{value}</p>
+      <p className="text-xs text-muted-foreground">{label}</p>
     </div>
   );
 }

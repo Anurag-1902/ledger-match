@@ -1,17 +1,30 @@
 import type { Metadata } from "next";
 import { Providers } from "./providers";
 import "./globals.css";
-import { Geist } from "next/font/google";
+import { Fira_Sans, Fira_Code } from "next/font/google";
 import { cn } from "@/lib/utils";
 
-const geist = Geist({ subsets: ["latin"], variable: "--font-sans" });
+const firaSans = Fira_Sans({
+  subsets: ["latin"],
+  weight: ["300", "400", "500", "600", "700"],
+  variable: "--font-sans",
+  display: "swap",
+});
+
+const firaCode = Fira_Code({
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  variable: "--font-mono-figures",
+  display: "swap",
+});
 
 export const dynamic = "force-dynamic";
 export const fetchCache = "force-no-store";
 
 export const metadata: Metadata = {
-  title: "LedgerMatch - Financial Reconciliation",
-  description: "Intelligent financial reconciliation platform for matching ledger and bank statement transactions",
+  title: "LedgerMatch — Financial Reconciliation",
+  description:
+    "Intelligent financial reconciliation platform for matching ledger and bank statement transactions",
 };
 
 export default function RootLayout({
@@ -23,7 +36,7 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={cn("font-sans", geist.variable)}
+      className={cn("font-sans", firaSans.variable, firaCode.variable)}
     >
       <body className="font-sans antialiased">
         <Providers>
