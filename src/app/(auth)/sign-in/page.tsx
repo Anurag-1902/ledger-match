@@ -37,8 +37,8 @@ export default function SignInPage() {
 
   return (
     <AuthCard
-      title="Welcome back"
-      description="Sign in with your email and password to continue."
+      title="Welcome to LedgerMatch"
+      description="Sign in with your email and password to access the reconciliation platform."
       icon={<LogIn className="size-5" />}
       footer={
         <div className="text-center text-sm text-muted-foreground">

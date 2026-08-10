@@ -77,11 +77,11 @@ export default function SignUpPage() {
 
   return (
     <AuthCard
-      title={isAwaitingVerification ? "Check your inbox" : "Create account"}
+      title={isAwaitingVerification ? "Check your inbox" : "Join LedgerMatch"}
       description={
         isAwaitingVerification
           ? `We sent a 6-digit verification code to ${verificationEmail}.`
-          : "Start with your name, email, and a secure password."
+          : "Create your account to start reconciling financial data."
       }
       icon={
         isAwaitingVerification ? (

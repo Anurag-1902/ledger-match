@@ -14,15 +14,17 @@ datasource db {
 }
 
 model User {
-  id            String    @id
-  name          String
-  email         String
-  emailVerified Boolean   @default(false)
-  image         String?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
-  sessions      Session[]
-  accounts      Account[]
+  id                   String              @id
+  name                 String
+  email                String
+  emailVerified        Boolean             @default(false)
+  image                String?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+  sessions             Session[]
+  accounts             Account[]
+  reconciliationRuns   ReconciliationRun[]
+  auditLogs            AuditLog[]
 
   @@unique([email])
   @@map("user")
@@ -89,4 +91,83 @@ model AuthOtpRequest {
 
   @@index([identifier, purpose, createdAt])
   @@map("auth_otp_request")
+}
+
+enum SourceType {
+  LEDGER
+  BANK
+}
+
+enum MatchStatus {
+  MATCHED
+  UNMATCHED_LEDGER
+  UNMATCHED_BANK
+  MANUALLY_VERIFIED
+  NEEDS_REVIEW
+}
+
+model ReconciliationRun {
+  id            String        @id @default(cuid())
+  userId        String
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ledgerFile    String
+  bankFile      String
+  totalLedger   Int
+  totalBank     Int
+  matchedCount  Int
+  unmatchedLedgerCount Int
+  unmatchedBankCount   Int
+  status        String        @default("completed")
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  transactions  Transaction[]
+  auditLogs     AuditLog[]
+
+  @@index([userId, createdAt])
+  @@map("reconciliation_run")
+}
+
+model Transaction {
+  id                  String            @id @default(uuid())
+  reconciliationRunId String
+  reconciliationRun   ReconciliationRun @relation(fields: [reconciliationRunId], references: [id], onDelete: Cascade)
+  sourceType          SourceType
+  rowIndex            Int
+  date                DateTime?
+  description         String?
+  amount              Decimal           @db.Decimal(19, 4)
+  rawData             Json
+  matchStatus         MatchStatus       @default(UNMATCHED_LEDGER)
+  matchedWithId       String?
+  matchedWith         Transaction?      @relation("TransactionMatch", fields: [matchedWithId], references: [id], onDelete: SetNull)
+  matchedBy           Transaction[]     @relation("TransactionMatch")
+  matchConfidence     Decimal?          @db.Decimal(5, 4)
+  matchReason         String?
+  reviewNotes         String?
+  reviewedBy          String?
+  reviewedAt          DateTime?
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  @@index([reconciliationRunId, sourceType, matchStatus])
+  @@index([reconciliationRunId, matchStatus])
+  @@index([matchedWithId])
+  @@map("transaction")
+}
+
+model AuditLog {
+  id                  String            @id @default(cuid())
+  reconciliationRunId String?
+  reconciliationRun   ReconciliationRun? @relation(fields: [reconciliationRunId], references: [id], onDelete: SetNull)
+  userId              String?
+  user                User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action              String
+  details             Json?
+  ipAddress           String?
+  createdAt           DateTime          @default(now())
+
+  @@index([reconciliationRunId, createdAt])
+  @@index([userId, createdAt])
+  @@index([action, createdAt])
+  @@map("audit_log")
 }
