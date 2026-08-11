@@ -29,7 +29,7 @@ export function useAuth() {
     onSuccess: () => {
       toast.success("Signed in successfully");
       utils.auth.session.invalidate();
-      router.push("/");
+      router.push("/app");
     },
     onError: (error) => {
       toast.error(error.message);
@@ -53,7 +53,7 @@ export function useAuth() {
     onSuccess: () => {
       toast.success("Email verified successfully");
       utils.auth.session.invalidate();
-      router.push("/");
+      router.push("/app");
     },
     onError: (error) => {
       toast.error(error.message);
@@ -103,7 +103,7 @@ export function useAuth() {
     onSuccess: () => {
       toast.success("Signed out successfully");
       utils.auth.session.invalidate();
-      router.push("/sign-in");
+      router.push("/");
     },
     onError: (error) => {
       toast.error(error.message);

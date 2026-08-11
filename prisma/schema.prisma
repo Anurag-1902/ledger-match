@@ -25,6 +25,7 @@ model User {
   accounts             Account[]
   reconciliationRuns   ReconciliationRun[]
   auditLogs            AuditLog[]
+  review               Review?
 
   @@unique([email])
   @@map("user")
@@ -170,4 +171,22 @@ model AuditLog {
   @@index([userId, createdAt])
   @@index([action, createdAt])
   @@map("audit_log")
+}
+
+/// Product reviews shown on the public landing page.
+/// One review per user, edited in place (upsert) rather than duplicated.
+model Review {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  rating    Int
+  title     String?
+  body      String
+  role      String?
+  featured  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([rating, createdAt])
+  @@map("review")
 }

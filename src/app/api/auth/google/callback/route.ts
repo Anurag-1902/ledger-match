@@ -51,7 +51,7 @@ export async function GET(request: Request) {
       codeVerifier,
     });
     const session = await auth.getSession(result.token);
-    const response = NextResponse.redirect(getAuthRedirectUrl(request, "/"));
+    const response = NextResponse.redirect(getAuthRedirectUrl(request, "/app"));
 
     response.headers.append(
       "Set-Cookie",

@@ -1,0 +1,2970 @@
+diff --git a/prisma/migrations/20260811000000_add_review/migration.sql b/prisma/migrations/20260811000000_add_review/migration.sql
+new file mode 100644
+index 0000000..57124c5
+--- /dev/null
++++ b/prisma/migrations/20260811000000_add_review/migration.sql
+@@ -0,0 +1,23 @@
++-- CreateTable
++CREATE TABLE "review" (
++    "id" TEXT NOT NULL,
++    "userId" TEXT NOT NULL,
++    "rating" INTEGER NOT NULL,
++    "title" TEXT,
++    "body" TEXT NOT NULL,
++    "role" TEXT,
++    "featured" BOOLEAN NOT NULL DEFAULT false,
++    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
++    "updatedAt" TIMESTAMP(3) NOT NULL,
++
++    CONSTRAINT "review_pkey" PRIMARY KEY ("id")
++);
++
++-- CreateIndex
++CREATE UNIQUE INDEX "review_userId_key" ON "review"("userId");
++
++-- CreateIndex
++CREATE INDEX "review_rating_createdAt_idx" ON "review"("rating", "createdAt");
++
++-- AddForeignKey
++ALTER TABLE "review" ADD CONSTRAINT "review_userId_fkey" FOREIGN KEY ("userId") REFERENCES "user"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+diff --git a/prisma/schema.prisma b/prisma/schema.prisma
+index b9eb662..e480956 100644
+--- a/prisma/schema.prisma
++++ b/prisma/schema.prisma
+@@ -25,6 +25,7 @@ model User {
+   accounts             Account[]
+   reconciliationRuns   ReconciliationRun[]
+   auditLogs            AuditLog[]
++  review               Review?
+ 
+   @@unique([email])
+   @@map("user")
+@@ -171,3 +172,21 @@ model AuditLog {
+   @@index([action, createdAt])
+   @@map("audit_log")
+ }
++
++/// Product reviews shown on the public landing page.
++/// One review per user, edited in place (upsert) rather than duplicated.
++model Review {
++  id        String   @id @default(cuid())
++  userId    String   @unique
++  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
++  rating    Int
++  title     String?
++  body      String
++  role      String?
++  featured  Boolean  @default(false)
++  createdAt DateTime @default(now())
++  updatedAt DateTime @updatedAt
++
++  @@index([rating, createdAt])
++  @@map("review")
++}
+diff --git a/src/app/api/auth/google/callback/route.ts b/src/app/api/auth/google/callback/route.ts
+index c897107..a8baea0 100644
+--- a/src/app/api/auth/google/callback/route.ts
++++ b/src/app/api/auth/google/callback/route.ts
+@@ -51,7 +51,7 @@ export async function GET(request: Request) {
+       codeVerifier,
+     });
+     const session = await auth.getSession(result.token);
+-    const response = NextResponse.redirect(getAuthRedirectUrl(request, "/"));
++    const response = NextResponse.redirect(getAuthRedirectUrl(request, "/app"));
+ 
+     response.headers.append(
+       "Set-Cookie",
+diff --git a/src/app/app/page.tsx b/src/app/app/page.tsx
+new file mode 100644
+index 0000000..1d6c7ac
+--- /dev/null
++++ b/src/app/app/page.tsx
+@@ -0,0 +1,361 @@
++"use client";
++
++import { useEffect, useState } from "react";
++import { useRouter } from "next/navigation";
++import {
++  FileText,
++  Upload,
++  CheckCircle,
++  ArrowLeftRight,
++  History,
++  ScrollText,
++  Check,
++} from "lucide-react";
++import { Button } from "@/components/ui/button";
++import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
++import { Skeleton } from "@/components/ui/skeleton";
++import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from "@/components/ui/empty";
++import { trpc } from "@/lib/trpc";
++import { toast } from "sonner";
++import { FileUploadArea } from "@/components/reconciliation/file-upload-area";
++import { ColumnMappingModal } from "@/components/reconciliation/column-mapping-modal";
++import { ResultsDashboard } from "@/components/reconciliation/results-dashboard";
++import { AuditTrail } from "@/components/reconciliation/audit-trail";
++import { useAuth } from "@/hooks/use-auth";
++import { cn } from "@/lib/utils";
++
++export default function AppPage() {
++  const { session, isLoading: isAuthLoading } = useAuth();
++  const router = useRouter();
++
++  useEffect(() => {
++    if (!isAuthLoading && !session) {
++      router.push("/sign-in");
++    }
++  }, [isAuthLoading, session, router]);
++
++  if (isAuthLoading) {
++    return (
++      <div className="flex min-h-screen items-center justify-center bg-background">
++        <Skeleton className="h-4 w-32" />
++      </div>
++    );
++  }
++
++  if (!session) {
++    return null;
++  }
++
++  return <DashboardContent />;
++}
++
++type NavKey = "reconcile" | "history" | "audit";
++type Step = "upload" | "mapping" | "results";
++
++function DashboardContent() {
++  const [step, setStep] = useState<Step>("upload");
++  const [ledgerFile, setLedgerFile] = useState<{ name: string; data: string } | null>(null);
++  const [bankFile, setBankFile] = useState<{ name: string; data: string } | null>(null);
++  const [parsedData, setParsedData] = useState<{
++    ledger: { headers: string[]; preview: Record<string, unknown>[]; totalRows: number };
++    bank: { headers: string[]; preview: Record<string, unknown>[]; totalRows: number };
++    suggestedMappings: { ledgerColumn: string; bankColumn: string; confidence: number }[];
++  } | null>(null);
++  const [runId, setRunId] = useState<string | null>(null);
++  const [activeTab, setActiveTab] = useState<NavKey>("reconcile");
++
++  const parseFiles = trpc.reconciliation.parseFiles.useMutation({
++    onSuccess: (data) => {
++      setParsedData(data);
++      setStep("mapping");
++      toast.success("Files parsed. Review the column mappings.");
++    },
++    onError: (error) => {
++      toast.error(error.message);
++    },
++  });
++
++  const runReconciliation = trpc.reconciliation.runReconciliation.useMutation({
++    onSuccess: (data) => {
++      setRunId(data.runId);
++      setStep("results");
++      toast.success("Reconciliation completed.");
++    },
++    onError: (error) => {
++      toast.error(error.message);
++    },
++  });
++
++  const handleFilesUploaded = (
++    ledger: { name: string; data: string },
++    bank: { name: string; data: string }
++  ) => {
++    setLedgerFile(ledger);
++    setBankFile(bank);
++    parseFiles.mutate({ ledgerFile: ledger, bankFile: bank });
++  };
++
++  const handleMappingConfirm = (mappings: { ledgerColumn: string; bankColumn: string }[]) => {
++    if (!ledgerFile || !bankFile) return;
++    runReconciliation.mutate({ ledgerFile, bankFile, mappings });
++  };
++
++  const handleReset = () => {
++    setStep("upload");
++    setLedgerFile(null);
++    setBankFile(null);
++    setParsedData(null);
++    setRunId(null);
++  };
++
++  const nav: { key: NavKey; label: string; icon: typeof FileText }[] = [
++    { key: "reconcile", label: "Reconcile", icon: ArrowLeftRight },
++    { key: "history", label: "History", icon: History },
++    { key: "audit", label: "Audit Trail", icon: ScrollText },
++  ];
++
++  return (
++    <div className="min-h-[calc(100vh-4rem)] bg-background">
++      <div className="mx-auto flex max-w-[1400px] flex-col gap-8 px-5 py-10 sm:px-8 md:flex-row md:gap-12">
++        {/* Sidebar */}
++        <aside className="md:w-56 md:shrink-0">
++          <div className="mb-7">
++            <h1 className="display text-3xl">Reconcile</h1>
++            <p className="mt-1.5 text-sm text-muted-foreground">
++              Ledger against bank statement
++            </p>
++          </div>
++          <nav className="flex gap-1 overflow-x-auto md:flex-col md:overflow-visible">
++            {nav.map(({ key, label, icon: Icon }) => (
++              <button
++                key={key}
++                onClick={() => setActiveTab(key)}
++                className={cn(
++                  "flex shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium",
++                  "transition-colors duration-200",
++                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
++                  activeTab === key
++                    ? "bg-sidebar-accent text-sidebar-accent-foreground"
++                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
++                )}
++                aria-current={activeTab === key ? "page" : undefined}
++              >
++                <Icon className="size-4" />
++                {label}
++              </button>
++            ))}
++          </nav>
++        </aside>
++
++        {/* Content */}
++        <div className="min-w-0 flex-1">
++          {activeTab === "reconcile" && (
++            <div className="space-y-7">
++              <Stepper current={step} />
++
++              {step === "upload" && (
++                <Card className="rounded-2xl">
++                  <CardHeader>
++                    <CardTitle className="display flex items-center gap-2.5 text-2xl">
++                      <Upload className="size-5 text-primary" strokeWidth={1.75} />
++                      Upload files
++                    </CardTitle>
++                    <CardDescription>
++                      Provide your internal ledger export and bank statement to begin.
++                    </CardDescription>
++                  </CardHeader>
++                  <CardContent>
++                    <FileUploadArea
++                      onFilesUploaded={handleFilesUploaded}
++                      isLoading={parseFiles.isPending}
++                    />
++                  </CardContent>
++                </Card>
++              )}
++
++              {step === "mapping" && parsedData && (
++                <ColumnMappingModal
++                  ledgerHeaders={parsedData.ledger.headers}
++                  bankHeaders={parsedData.bank.headers}
++                  suggestedMappings={parsedData.suggestedMappings}
++                  ledgerPreview={parsedData.ledger.preview}
++                  bankPreview={parsedData.bank.preview}
++                  onConfirm={handleMappingConfirm}
++                  onCancel={handleReset}
++                  isLoading={runReconciliation.isPending}
++                />
++              )}
++
++              {step === "results" && runId && (
++                <div className="space-y-5">
++                  <div className="flex flex-wrap items-center justify-between gap-4">
++                    <div className="flex items-center gap-2.5">
++                      <CheckCircle className="size-5 text-state-matched" />
++                      <h2 className="display text-2xl">Reconciliation complete</h2>
++                    </div>
++                    <Button
++                      variant="outline"
++                      className="cursor-pointer rounded-full px-5"
++                      onClick={handleReset}
++                    >
++                      New reconciliation
++                    </Button>
++                  </div>
++                  <ResultsDashboard runId={runId} />
++                </div>
++              )}
++            </div>
++          )}
++
++          {activeTab === "history" && <HistoryView />}
++          {activeTab === "audit" && <AuditTrail />}
++        </div>
++      </div>
++    </div>
++  );
++}
++
++function Stepper({ current }: { current: Step }) {
++  const steps: { key: Step; label: string }[] = [
++    { key: "upload", label: "Upload" },
++    { key: "mapping", label: "Map Columns" },
++    { key: "results", label: "Results" },
++  ];
++  const order: Step[] = ["upload", "mapping", "results"];
++  const currentIdx = order.indexOf(current);
++
++  return (
++    <ol className="flex flex-wrap items-center gap-2 text-sm">
++      {steps.map((s, i) => {
++        const done = i < currentIdx;
++        const active = i === currentIdx;
++        return (
++          <li key={s.key} className="flex items-center gap-2">
++            <span
++              className={cn(
++                "tabular flex size-6 items-center justify-center rounded-full border font-mono text-xs",
++                "transition-colors duration-300",
++                done && "border-primary bg-primary text-primary-foreground",
++                active && "border-primary text-primary",
++                !done && !active && "border-border text-muted-foreground"
++              )}
++            >
++              {done ? <Check className="size-3.5" /> : i + 1}
++            </span>
++            <span
++              className={cn(
++                "font-medium transition-colors duration-300",
++                active ? "text-foreground" : "text-muted-foreground"
++              )}
++            >
++              {s.label}
++            </span>
++            {i < steps.length - 1 && (
++              <span className="mx-1 h-px w-8 bg-border" aria-hidden />
++            )}
++          </li>
++        );
++      })}
++    </ol>
++  );
++}
++
++function HistoryView() {
++  const query = trpc.reconciliation.listRuns.useQuery();
++  const runs = query.data as Array<{
++    id: string;
++    ledgerFile: string;
++    bankFile: string;
++    createdAt: Date;
++    totalLedger: number;
++    totalBank: number;
++    matchedCount: number;
++    unmatchedLedgerCount: number;
++    unmatchedBankCount: number;
++    user: { name: string };
++  }> | undefined;
++  const isLoading = query.isLoading;
++
++  if (isLoading) {
++    return (
++      <div className="space-y-3">
++        {Array.from({ length: 4 }).map((_, i) => (
++          <Skeleton key={i} className="h-20 w-full rounded-xl" />
++        ))}
++      </div>
++    );
++  }
++
++  if (!runs || runs.length === 0) {
++    return (
++      <Empty className="rounded-2xl border border-border">
++        <EmptyHeader>
++          <EmptyMedia variant="icon">
++            <FileText />
++          </EmptyMedia>
++          <EmptyTitle>No reconciliation runs yet</EmptyTitle>
++          <EmptyDescription>
++            Start a new reconciliation to see your history here.
++          </EmptyDescription>
++        </EmptyHeader>
++      </Empty>
++    );
++  }
++
++  return (
++    <div className="overflow-hidden rounded-2xl border border-border">
++      <div className="divide-y divide-border">
++        {runs.map((run) => (
++          <div
++            key={run.id}
++            className="flex flex-col gap-3 px-5 py-4 transition-colors duration-200 hover:bg-muted/50 sm:flex-row sm:items-center sm:justify-between"
++          >
++            <div className="min-w-0 space-y-1">
++              <div className="flex items-center gap-2">
++                <FileText className="size-4 shrink-0 text-muted-foreground" />
++                <span className="truncate font-medium">
++                  {run.ledgerFile} + {run.bankFile}
++                </span>
++              </div>
++              <p className="tabular font-mono text-xs text-muted-foreground">
++                {new Date(run.createdAt).toLocaleDateString()} · {run.user.name}
++              </p>
++            </div>
++            <div className="flex gap-6 text-sm">
++              <Figure label="Total" value={run.totalLedger + run.totalBank} tone="muted" />
++              <Figure label="Matched" value={run.matchedCount} tone="matched" />
++              <Figure
++                label="Unmatched"
++                value={run.unmatchedLedgerCount + run.unmatchedBankCount}
++                tone="unmatched"
++              />
++            </div>
++          </div>
++        ))}
++      </div>
++    </div>
++  );
++}
++
++function Figure({
++  label,
++  value,
++  tone,
++}: {
++  label: string;
++  value: number;
++  tone: "muted" | "matched" | "unmatched";
++}) {
++  const toneClass = {
++    muted: "text-foreground",
++    matched: "text-state-matched",
++    unmatched: "text-state-unmatched",
++  }[tone];
++
++  return (
++    <div className="text-center">
++      <p className={cn("tabular font-mono font-medium", toneClass)}>{value}</p>
++      <p className="text-xs text-muted-foreground">{label}</p>
++    </div>
++  );
++}
+diff --git a/src/app/globals.css b/src/app/globals.css
+index 7a50b96..48d83d1 100644
+--- a/src/app/globals.css
++++ b/src/app/globals.css
+@@ -8,6 +8,7 @@
+   --color-background: var(--background);
+   --color-foreground: var(--foreground);
+   --font-sans: var(--font-sans);
++  --font-display: var(--font-display), Georgia, "Times New Roman", serif;
+   --font-mono: var(--font-mono-figures), ui-monospace, SFMono-Regular, "SF Mono",
+     Consolas, "Liberation Mono", Menlo, monospace;
+   --color-sidebar-ring: var(--sidebar-ring);
+@@ -40,7 +41,7 @@
+   --color-card-foreground: var(--card-foreground);
+   --color-card: var(--card);
+ 
+-  /* Reconciliation state colors — three states, not two */
++  /* Reconciliation state colors — four states, not two */
+   --color-state-matched: var(--state-matched);
+   --color-state-matched-bg: var(--state-matched-bg);
+   --color-state-unmatched: var(--state-unmatched);
+@@ -57,129 +58,172 @@
+   --radius-2xl: calc(var(--radius) + 8px);
+   --radius-3xl: calc(var(--radius) + 12px);
+   --radius-4xl: calc(var(--radius) + 16px);
+-  --font-heading: var(--font-sans);
++  --font-heading: var(--font-display), Georgia, serif;
++
++  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
++  --animate-marquee: marquee var(--marquee-duration, 46s) linear infinite;
++  --animate-marquee-reverse: marquee-reverse var(--marquee-duration, 56s) linear
++    infinite;
++
++  @keyframes marquee {
++    from {
++      transform: translate3d(0, 0, 0);
++    }
++    to {
++      transform: translate3d(-50%, 0, 0);
++    }
++  }
++  @keyframes marquee-reverse {
++    from {
++      transform: translate3d(-50%, 0, 0);
++    }
++    to {
++      transform: translate3d(0, 0, 0);
++    }
++  }
+ }
+ 
+ /*
+-  "Ledger" palette.
+-  Light mode is the default (finance tools are used in daylight).
+-  Accent is a restrained deep teal — no purple, no gold glow.
+-  Hue reference: paper ~92, ink/slate ~252, teal ~178,
+-  green ~158, amber ~78, red ~27, verified-blue ~232.
++  "Ledger — Ember" palette.
++
++  Dark is the primary mode: reconciliation is long-session, high-density work and
++  the reference direction is a deep warm ink ground with a single ember accent.
++  Light mode is warm paper, not sterile white, so both modes share a temperature.
++
++  One accent only (ember, hue ~48). The four reconciliation states keep their
++  conventional semantics and are pushed away from the accent hue so an "amber
++  needs-review" chip can never read as brand chrome:
++    matched ~148 (green) · unmatched ~27 (red) · review ~88 (yellow-amber)
++    verified ~235 (blue) · accent ~48 (ember)
+ */
+ :root {
+-  --radius: 0.375rem;
+-
+-  --background: oklch(0.9846 0.0037 92);
+-  --foreground: oklch(0.2178 0.0143 252);
+-
+-  --card: oklch(1 0 0);
+-  --card-foreground: oklch(0.2178 0.0143 252);
+-  --popover: oklch(1 0 0);
+-  --popover-foreground: oklch(0.2178 0.0143 252);
+-
+-  --primary: oklch(0.4211 0.0803 178);
+-  --primary-foreground: oklch(0.9846 0.0037 92);
+-
+-  --secondary: oklch(0.9563 0.0055 250);
+-  --secondary-foreground: oklch(0.2178 0.0143 252);
+-
+-  --muted: oklch(0.9563 0.0055 250);
+-  --muted-foreground: oklch(0.5133 0.0166 252);
+-
+-  --accent: oklch(0.9401 0.0182 178);
+-  --accent-foreground: oklch(0.3211 0.0603 178);
+-
+-  --destructive: oklch(0.5142 0.1687 27);
+-  --border: oklch(0.9018 0.0064 252);
+-  --input: oklch(0.9018 0.0064 252);
+-  --ring: oklch(0.4211 0.0803 178);
+-
+-  --state-matched: oklch(0.5321 0.1121 158);
+-  --state-matched-bg: oklch(0.9601 0.0304 158);
+-  --state-unmatched: oklch(0.5142 0.1687 27);
+-  --state-unmatched-bg: oklch(0.9583 0.0271 27);
+-  --state-review: oklch(0.6021 0.1284 78);
+-  --state-review-bg: oklch(0.9631 0.0433 82);
+-  --state-verified: oklch(0.5011 0.1002 232);
+-  --state-verified-bg: oklch(0.9571 0.0261 232);
+-
+-  --chart-1: oklch(0.5321 0.1121 158);
+-  --chart-2: oklch(0.4211 0.0803 178);
+-  --chart-3: oklch(0.6021 0.1284 78);
+-  --chart-4: oklch(0.5142 0.1687 27);
+-  --chart-5: oklch(0.5133 0.0166 252);
+-
+-  --sidebar: oklch(0.9701 0.0044 92);
+-  --sidebar-foreground: oklch(0.2178 0.0143 252);
+-  --sidebar-primary: oklch(0.4211 0.0803 178);
+-  --sidebar-primary-foreground: oklch(0.9846 0.0037 92);
+-  --sidebar-accent: oklch(0.9401 0.0182 178);
+-  --sidebar-accent-foreground: oklch(0.3211 0.0603 178);
+-  --sidebar-border: oklch(0.9018 0.0064 252);
+-  --sidebar-ring: oklch(0.4211 0.0803 178);
++  --radius: 0.5rem;
++
++  --background: oklch(0.9814 0.006 85);
++  --foreground: oklch(0.2183 0.011 60);
++
++  --card: oklch(1 0.0015 85);
++  --card-foreground: oklch(0.2183 0.011 60);
++  --popover: oklch(1 0.0015 85);
++  --popover-foreground: oklch(0.2183 0.011 60);
++
++  --primary: oklch(0.5842 0.1742 45);
++  --primary-foreground: oklch(0.9902 0.004 85);
++
++  --secondary: oklch(0.9531 0.0075 80);
++  --secondary-foreground: oklch(0.2183 0.011 60);
++
++  --muted: oklch(0.9531 0.0075 80);
++  --muted-foreground: oklch(0.5104 0.0142 62);
++
++  --accent: oklch(0.9448 0.0281 60);
++  --accent-foreground: oklch(0.4412 0.1421 42);
++
++  --destructive: oklch(0.5341 0.1861 27);
++  --border: oklch(0.8961 0.0085 75);
++  --input: oklch(0.8961 0.0085 75);
++  --ring: oklch(0.5842 0.1742 45);
++
++  --state-matched: oklch(0.5218 0.1244 148);
++  --state-matched-bg: oklch(0.9542 0.0361 148);
++  --state-unmatched: oklch(0.5341 0.1861 27);
++  --state-unmatched-bg: oklch(0.9531 0.0291 27);
++  --state-review: oklch(0.6012 0.1288 88);
++  --state-review-bg: oklch(0.9604 0.0451 90);
++  --state-verified: oklch(0.5074 0.1082 235);
++  --state-verified-bg: oklch(0.9542 0.0281 235);
++
++  --chart-1: oklch(0.5842 0.1742 45);
++  --chart-2: oklch(0.5218 0.1244 148);
++  --chart-3: oklch(0.5074 0.1082 235);
++  --chart-4: oklch(0.6012 0.1288 88);
++  --chart-5: oklch(0.5104 0.0142 62);
++
++  --sidebar: oklch(0.9672 0.0071 82);
++  --sidebar-foreground: oklch(0.2183 0.011 60);
++  --sidebar-primary: oklch(0.5842 0.1742 45);
++  --sidebar-primary-foreground: oklch(0.9902 0.004 85);
++  --sidebar-accent: oklch(0.9448 0.0281 60);
++  --sidebar-accent-foreground: oklch(0.4412 0.1421 42);
++  --sidebar-border: oklch(0.8961 0.0085 75);
++  --sidebar-ring: oklch(0.5842 0.1742 45);
++
++  --surface-veil: oklch(0.5842 0.1742 45 / 0.06);
+ }
+ 
+ .dark {
+-  --background: oklch(0.1783 0.0089 252);
+-  --foreground: oklch(0.9601 0.0043 92);
+-
+-  --card: oklch(0.2178 0.0107 252);
+-  --card-foreground: oklch(0.9601 0.0043 92);
+-  --popover: oklch(0.2178 0.0107 252);
+-  --popover-foreground: oklch(0.9601 0.0043 92);
+-
+-  --primary: oklch(0.7212 0.0987 178);
+-  --primary-foreground: oklch(0.1783 0.0089 252);
+-
+-  --secondary: oklch(0.2681 0.0121 252);
+-  --secondary-foreground: oklch(0.9601 0.0043 92);
+-
+-  --muted: oklch(0.2681 0.0121 252);
+-  --muted-foreground: oklch(0.6821 0.0154 252);
+-
+-  --accent: oklch(0.3012 0.0341 178);
+-  --accent-foreground: oklch(0.8821 0.0587 178);
+-
+-  --destructive: oklch(0.6802 0.1587 27);
+-  --border: oklch(1 0 0 / 8%);
+-  --input: oklch(1 0 0 / 12%);
+-  --ring: oklch(0.7212 0.0987 178);
+-
+-  --state-matched: oklch(0.7012 0.1201 158);
+-  --state-matched-bg: oklch(0.3012 0.0501 158);
+-  --state-unmatched: oklch(0.6802 0.1587 27);
+-  --state-unmatched-bg: oklch(0.3012 0.0687 27);
+-  --state-review: oklch(0.7621 0.1284 78);
+-  --state-review-bg: oklch(0.3121 0.0584 78);
+-  --state-verified: oklch(0.7011 0.1102 232);
+-  --state-verified-bg: oklch(0.3011 0.0561 232);
+-
+-  --chart-1: oklch(0.7012 0.1201 158);
+-  --chart-2: oklch(0.7212 0.0987 178);
+-  --chart-3: oklch(0.7621 0.1284 78);
+-  --chart-4: oklch(0.6802 0.1587 27);
+-  --chart-5: oklch(0.6821 0.0154 252);
+-
+-  --sidebar: oklch(0.2178 0.0107 252);
+-  --sidebar-foreground: oklch(0.9601 0.0043 92);
+-  --sidebar-primary: oklch(0.7212 0.0987 178);
+-  --sidebar-primary-foreground: oklch(0.1783 0.0089 252);
+-  --sidebar-accent: oklch(0.3012 0.0341 178);
+-  --sidebar-accent-foreground: oklch(0.8821 0.0587 178);
+-  --sidebar-border: oklch(1 0 0 / 8%);
+-  --sidebar-ring: oklch(0.7212 0.0987 178);
++  /* Never pure #000 — OLED smear, and it kills the warm cast. */
++  --background: oklch(0.1652 0.0061 62);
++  --foreground: oklch(0.9483 0.009 85);
++
++  --card: oklch(0.2064 0.0072 62);
++  --card-foreground: oklch(0.9483 0.009 85);
++  --popover: oklch(0.2064 0.0072 62);
++  --popover-foreground: oklch(0.9483 0.009 85);
++
++  --primary: oklch(0.7048 0.1791 48);
++  --primary-foreground: oklch(0.1652 0.0061 62);
++
++  --secondary: oklch(0.2564 0.0084 62);
++  --secondary-foreground: oklch(0.9483 0.009 85);
++
++  --muted: oklch(0.2564 0.0084 62);
++  --muted-foreground: oklch(0.7108 0.0141 70);
++
++  --accent: oklch(0.3084 0.0402 50);
++  --accent-foreground: oklch(0.8624 0.1024 55);
++
++  --destructive: oklch(0.6841 0.1721 27);
++  --border: oklch(1 0 0 / 10%);
++  --input: oklch(1 0 0 / 14%);
++  --ring: oklch(0.7048 0.1791 48);
++
++  --state-matched: oklch(0.7361 0.1621 148);
++  --state-matched-bg: oklch(0.3024 0.0561 148);
++  --state-unmatched: oklch(0.6841 0.1721 27);
++  --state-unmatched-bg: oklch(0.3041 0.0684 27);
++  --state-review: oklch(0.8021 0.1401 88);
++  --state-review-bg: oklch(0.3164 0.0581 88);
++  --state-verified: oklch(0.7112 0.1181 235);
++  --state-verified-bg: oklch(0.3042 0.0562 235);
++
++  --chart-1: oklch(0.7048 0.1791 48);
++  --chart-2: oklch(0.7361 0.1621 148);
++  --chart-3: oklch(0.7112 0.1181 235);
++  --chart-4: oklch(0.8021 0.1401 88);
++  --chart-5: oklch(0.7108 0.0141 70);
++
++  --sidebar: oklch(0.2064 0.0072 62);
++  --sidebar-foreground: oklch(0.9483 0.009 85);
++  --sidebar-primary: oklch(0.7048 0.1791 48);
++  --sidebar-primary-foreground: oklch(0.1652 0.0061 62);
++  --sidebar-accent: oklch(0.3084 0.0402 50);
++  --sidebar-accent-foreground: oklch(0.8624 0.1024 55);
++  --sidebar-border: oklch(1 0 0 / 10%);
++  --sidebar-ring: oklch(0.7048 0.1791 48);
++
++  --surface-veil: oklch(0.7048 0.1791 48 / 0.08);
+ }
+ 
+ @layer base {
+   * {
+     @apply border-border outline-ring/50;
+   }
+-  body {
+-    @apply bg-background text-foreground;
+-  }
++
+   html {
+     @apply font-sans;
++    /* Native smooth scroll — no JS scroll-jacking library, no extra bundle. */
++    scroll-behavior: smooth;
++    /* Sticky navbar is 4rem; anchors land clear of it. */
++    scroll-padding-top: 5.5rem;
++    -webkit-text-size-adjust: 100%;
++  }
++
++  body {
++    @apply bg-background text-foreground;
++    text-rendering: optimizeLegibility;
++    -webkit-font-smoothing: antialiased;
++    overflow-x: hidden;
+   }
+ 
+   /* Tabular figures for aligned financial columns. */
+@@ -187,8 +231,121 @@
+     font-variant-numeric: tabular-nums;
+     font-feature-settings: "tnum" 1;
+   }
++}
++
++@layer components {
++  /* ---- Editorial display type ------------------------------------------ */
++  .display {
++    font-family: var(--font-display), Georgia, "Times New Roman", serif;
++    font-weight: 400;
++    letter-spacing: -0.018em;
++    line-height: 0.98;
++  }
++
++  .eyebrow {
++    @apply inline-flex items-center gap-2 rounded-full border border-primary/30 px-3.5 py-1.5;
++    @apply font-mono text-[0.6875rem] font-medium uppercase tracking-[0.16em] text-primary;
++    background: var(--surface-veil);
++  }
++
++  /* ---- Section rhythm --------------------------------------------------- */
++  .section {
++    @apply relative px-5 py-24 sm:px-8 md:py-32;
++    /* Let the browser skip painting offscreen sections — this is what keeps
++       long-page scrolling at 60fps on lower-powered machines. */
++    content-visibility: auto;
++    contain-intrinsic-size: auto 720px;
++  }
++
++  .section-shell {
++    @apply mx-auto w-full max-w-6xl;
++  }
++
++  /* ---- Scroll reveal ---------------------------------------------------- */
++  .reveal {
++    opacity: 0;
++    transform: translate3d(0, 18px, 0);
++    transition:
++      opacity 0.75s var(--ease-out-expo),
++      transform 0.75s var(--ease-out-expo);
++    transition-delay: var(--reveal-delay, 0ms);
++    will-change: opacity, transform;
++  }
++
++  .reveal[data-shown="true"] {
++    opacity: 1;
++    transform: translate3d(0, 0, 0);
++    will-change: auto;
++  }
++
++  /* ---- Marquee ---------------------------------------------------------- */
++  .marquee {
++    @apply relative flex overflow-hidden;
++    /* Edge fade, both directions, no gradient overlay elements needed. */
++    -webkit-mask-image: linear-gradient(
++      to right,
++      transparent,
++      black 8%,
++      black 92%,
++      transparent
++    );
++    mask-image: linear-gradient(
++      to right,
++      transparent,
++      black 8%,
++      black 92%,
++      transparent
++    );
++  }
++
++  .marquee-track {
++    @apply flex w-max shrink-0 items-stretch gap-5;
++    animation: var(--animate-marquee);
++    /* Promote to its own layer so the scroll of the page doesn't repaint it. */
++    transform: translate3d(0, 0, 0);
++    backface-visibility: hidden;
++  }
+ 
++  .marquee-track[data-direction="reverse"] {
++    animation: var(--animate-marquee-reverse);
++  }
++
++  .marquee:hover .marquee-track,
++  .marquee:focus-within .marquee-track {
++    animation-play-state: paused;
++  }
++
++  /* ---- Hero glow -------------------------------------------------------- */
++  .ember-glow {
++    @apply pointer-events-none absolute -z-10 rounded-full;
++    /* Small radius + low opacity. Big backdrop-blur halos are the single most
++       expensive thing you can put behind a scrolling page. */
++    background: radial-gradient(
++      circle,
++      var(--surface-veil) 0%,
++      transparent 68%
++    );
++    filter: blur(56px);
++  }
++
++  .hairline {
++    @apply h-px w-full border-0;
++    background: linear-gradient(
++      to right,
++      transparent,
++      var(--border) 18%,
++      var(--border) 82%,
++      transparent
++    );
++  }
++}
++
++@layer base {
+   @media (prefers-reduced-motion: reduce) {
++    html {
++      scroll-behavior: auto;
++    }
++
+     *,
+     *::before,
+     *::after {
+@@ -197,5 +354,21 @@
+       transition-duration: 0.01ms !important;
+       scroll-behavior: auto !important;
+     }
++
++    .reveal {
++      opacity: 1;
++      transform: none;
++    }
++
++    /* A marquee that can't animate must not clip its content away. */
++    .marquee {
++      overflow-x: auto;
++      -webkit-mask-image: none;
++      mask-image: none;
++    }
++
++    .marquee-track {
++      animation: none;
++    }
+   }
+ }
+diff --git a/src/app/layout.tsx b/src/app/layout.tsx
+index 093c7a7..6c99023 100644
+--- a/src/app/layout.tsx
++++ b/src/app/layout.tsx
+@@ -1,7 +1,7 @@
+ import type { Metadata } from "next";
+ import { Providers } from "./providers";
+ import "./globals.css";
+-import { Fira_Sans, Fira_Code } from "next/font/google";
++import { Fira_Sans, Fira_Code, Instrument_Serif } from "next/font/google";
+ import { cn } from "@/lib/utils";
+ 
+ const firaSans = Fira_Sans({
+@@ -18,13 +18,27 @@ const firaCode = Fira_Code({
+   display: "swap",
+ });
+ 
++/*
++  Display face. Fira Sans stays the workhorse for UI and body copy — it is the
++  right voice for dense financial tables — but it has no editorial register at
++  96px. Instrument Serif supplies the high-contrast headline voice and pairs
++  cleanly with Fira's humanist skeleton.
++*/
++const instrumentSerif = Instrument_Serif({
++  subsets: ["latin"],
++  weight: ["400"],
++  style: ["normal", "italic"],
++  variable: "--font-display",
++  display: "swap",
++});
++
+ export const dynamic = "force-dynamic";
+ export const fetchCache = "force-no-store";
+ 
+ export const metadata: Metadata = {
+   title: "LedgerMatch — Financial Reconciliation",
+   description:
+-    "Intelligent financial reconciliation platform for matching ledger and bank statement transactions",
++    "Match your ledger against your bank statement in minutes. LedgerMatch parses both files, maps the columns for you, and shows you exactly what reconciles and what does not — with a full audit trail.",
+ };
+ 
+ export default function RootLayout({
+@@ -36,12 +50,15 @@ export default function RootLayout({
+     <html
+       lang="en"
+       suppressHydrationWarning
+-      className={cn("font-sans", firaSans.variable, firaCode.variable)}
++      className={cn(
++        "font-sans",
++        firaSans.variable,
++        firaCode.variable,
++        instrumentSerif.variable
++      )}
+     >
+       <body className="font-sans antialiased">
+-        <Providers>
+-          <main>{children}</main>
+-        </Providers>
++        <Providers>{children}</Providers>
+       </body>
+     </html>
+   );
+diff --git a/src/app/page.tsx b/src/app/page.tsx
+index 5a7ad14..1d2eeb1 100644
+--- a/src/app/page.tsx
++++ b/src/app/page.tsx
+@@ -1,355 +1,35 @@
+ "use client";
+ 
+-import { useEffect, useState } from "react";
+-import { useRouter } from "next/navigation";
+-import {
+-  FileText,
+-  Upload,
+-  CheckCircle,
+-  ArrowLeftRight,
+-  History,
+-  ScrollText,
+-  Check,
+-} from "lucide-react";
+-import { Button } from "@/components/ui/button";
+-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+-import { Skeleton } from "@/components/ui/skeleton";
+-import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from "@/components/ui/empty";
+-import { trpc } from "@/lib/trpc";
+-import { toast } from "sonner";
+-import { FileUploadArea } from "@/components/reconciliation/file-upload-area";
+-import { ColumnMappingModal } from "@/components/reconciliation/column-mapping-modal";
+-import { ResultsDashboard } from "@/components/reconciliation/results-dashboard";
+-import { AuditTrail } from "@/components/reconciliation/audit-trail";
++import { Hero } from "@/components/landing/hero";
++import { HowItWorks } from "@/components/landing/how-it-works";
++import { Benefits } from "@/components/landing/benefits";
++import { Reviews } from "@/components/landing/reviews";
++import { ClosingCta, SiteFooter } from "@/components/landing/footer";
+ import { useAuth } from "@/hooks/use-auth";
+-import { cn } from "@/lib/utils";
++import { useReveal } from "@/hooks/use-reveal";
+ 
+-export default function Home() {
+-  const { session, isLoading: isAuthLoading } = useAuth();
+-  const router = useRouter();
++/**
++ * Public marketing home. Deliberately not auth-gated — signed-out visitors
++ * should be able to read what LedgerMatch is before being asked for an email.
++ * The reconciliation app itself lives at /app.
++ */
++export default function HomePage() {
++  const { session } = useAuth();
++  const signedIn = Boolean(session);
+ 
+-  useEffect(() => {
+-    if (!isAuthLoading && !session) {
+-      router.push("/sign-in");
+-    }
+-  }, [isAuthLoading, session, router]);
+-
+-  if (isAuthLoading) {
+-    return (
+-      <div className="flex min-h-screen items-center justify-center bg-background">
+-        <Skeleton className="h-4 w-32" />
+-      </div>
+-    );
+-  }
+-
+-  if (!session) {
+-    return null;
+-  }
+-
+-  return <DashboardContent />;
+-}
+-
+-type NavKey = "reconcile" | "history" | "audit";
+-type Step = "upload" | "mapping" | "results";
+-
+-function DashboardContent() {
+-  const [step, setStep] = useState<Step>("upload");
+-  const [ledgerFile, setLedgerFile] = useState<{ name: string; data: string } | null>(null);
+-  const [bankFile, setBankFile] = useState<{ name: string; data: string } | null>(null);
+-  const [parsedData, setParsedData] = useState<{
+-    ledger: { headers: string[]; preview: Record<string, unknown>[]; totalRows: number };
+-    bank: { headers: string[]; preview: Record<string, unknown>[]; totalRows: number };
+-    suggestedMappings: { ledgerColumn: string; bankColumn: string; confidence: number }[];
+-  } | null>(null);
+-  const [runId, setRunId] = useState<string | null>(null);
+-  const [activeTab, setActiveTab] = useState<NavKey>("reconcile");
+-
+-  const parseFiles = trpc.reconciliation.parseFiles.useMutation({
+-    onSuccess: (data) => {
+-      setParsedData(data);
+-      setStep("mapping");
+-      toast.success("Files parsed. Review the column mappings.");
+-    },
+-    onError: (error) => {
+-      toast.error(error.message);
+-    },
+-  });
+-
+-  const runReconciliation = trpc.reconciliation.runReconciliation.useMutation({
+-    onSuccess: (data) => {
+-      setRunId(data.runId);
+-      setStep("results");
+-      toast.success("Reconciliation completed.");
+-    },
+-    onError: (error) => {
+-      toast.error(error.message);
+-    },
+-  });
+-
+-  const handleFilesUploaded = (
+-    ledger: { name: string; data: string },
+-    bank: { name: string; data: string }
+-  ) => {
+-    setLedgerFile(ledger);
+-    setBankFile(bank);
+-    parseFiles.mutate({ ledgerFile: ledger, bankFile: bank });
+-  };
+-
+-  const handleMappingConfirm = (mappings: { ledgerColumn: string; bankColumn: string }[]) => {
+-    if (!ledgerFile || !bankFile) return;
+-    runReconciliation.mutate({ ledgerFile, bankFile, mappings });
+-  };
+-
+-  const handleReset = () => {
+-    setStep("upload");
+-    setLedgerFile(null);
+-    setBankFile(null);
+-    setParsedData(null);
+-    setRunId(null);
+-  };
+-
+-  const nav: { key: NavKey; label: string; icon: typeof FileText }[] = [
+-    { key: "reconcile", label: "Reconcile", icon: ArrowLeftRight },
+-    { key: "history", label: "History", icon: History },
+-    { key: "audit", label: "Audit Trail", icon: ScrollText },
+-  ];
++  useReveal();
+ 
+   return (
+-    <div className="min-h-[calc(100vh-4rem)] bg-background">
+-      <div className="mx-auto flex max-w-[1400px] flex-col gap-8 px-4 py-8 md:flex-row md:gap-10">
+-        {/* Sidebar */}
+-        <aside className="md:w-56 md:shrink-0">
+-          <div className="mb-6">
+-            <h1 className="text-2xl font-medium tracking-[-0.02em]">LedgerMatch</h1>
+-            <p className="mt-1 text-sm text-muted-foreground">
+-              Financial reconciliation
+-            </p>
+-          </div>
+-          <nav className="flex gap-1 md:flex-col">
+-            {nav.map(({ key, label, icon: Icon }) => (
+-              <button
+-                key={key}
+-                onClick={() => setActiveTab(key)}
+-                className={cn(
+-                  "flex cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+-                  activeTab === key
+-                    ? "bg-sidebar-accent text-sidebar-accent-foreground"
+-                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
+-                )}
+-                aria-current={activeTab === key ? "page" : undefined}
+-              >
+-                <Icon className="h-4 w-4" />
+-                {label}
+-              </button>
+-            ))}
+-          </nav>
+-        </aside>
+-
+-        {/* Content */}
+-        <div className="min-w-0 flex-1">
+-          {activeTab === "reconcile" && (
+-            <div className="space-y-6">
+-              <Stepper current={step} />
+-
+-              {step === "upload" && (
+-                <Card>
+-                  <CardHeader>
+-                    <CardTitle className="flex items-center gap-2 text-lg font-medium">
+-                      <Upload className="h-5 w-5" />
+-                      Upload files
+-                    </CardTitle>
+-                    <CardDescription>
+-                      Provide your internal ledger export and bank statement to begin.
+-                    </CardDescription>
+-                  </CardHeader>
+-                  <CardContent>
+-                    <FileUploadArea
+-                      onFilesUploaded={handleFilesUploaded}
+-                      isLoading={parseFiles.isPending}
+-                    />
+-                  </CardContent>
+-                </Card>
+-              )}
+-
+-              {step === "mapping" && parsedData && (
+-                <ColumnMappingModal
+-                  ledgerHeaders={parsedData.ledger.headers}
+-                  bankHeaders={parsedData.bank.headers}
+-                  suggestedMappings={parsedData.suggestedMappings}
+-                  ledgerPreview={parsedData.ledger.preview}
+-                  bankPreview={parsedData.bank.preview}
+-                  onConfirm={handleMappingConfirm}
+-                  onCancel={handleReset}
+-                  isLoading={runReconciliation.isPending}
+-                />
+-              )}
+-
+-              {step === "results" && runId && (
+-                <div className="space-y-4">
+-                  <div className="flex items-center justify-between">
+-                    <div className="flex items-center gap-2">
+-                      <CheckCircle className="h-5 w-5 text-state-matched" />
+-                      <h2 className="text-lg font-medium">Reconciliation complete</h2>
+-                    </div>
+-                    <Button variant="outline" className="cursor-pointer" onClick={handleReset}>
+-                      New reconciliation
+-                    </Button>
+-                  </div>
+-                  <ResultsDashboard runId={runId} />
+-                </div>
+-              )}
+-            </div>
+-          )}
+-
+-          {activeTab === "history" && <HistoryView />}
+-          {activeTab === "audit" && <AuditTrail />}
+-        </div>
++    <>
++      <Hero signedIn={signedIn} />
++      <div className="section-shell px-5 sm:px-8">
++        <div className="hairline" />
+       </div>
+-    </div>
+-  );
+-}
+-
+-function Stepper({ current }: { current: Step }) {
+-  const steps: { key: Step; label: string }[] = [
+-    { key: "upload", label: "Upload" },
+-    { key: "mapping", label: "Map Columns" },
+-    { key: "results", label: "Results" },
+-  ];
+-  const order: Step[] = ["upload", "mapping", "results"];
+-  const currentIdx = order.indexOf(current);
+-
+-  return (
+-    <ol className="flex items-center gap-2 text-sm">
+-      {steps.map((s, i) => {
+-        const done = i < currentIdx;
+-        const active = i === currentIdx;
+-        return (
+-          <li key={s.key} className="flex items-center gap-2">
+-            <span
+-              className={cn(
+-                "flex h-6 w-6 items-center justify-center rounded-full border font-mono tabular text-xs transition-colors",
+-                done && "border-primary bg-primary text-primary-foreground",
+-                active && "border-primary text-primary",
+-                !done && !active && "border-border text-muted-foreground"
+-              )}
+-            >
+-              {done ? <Check className="h-3.5 w-3.5" /> : i + 1}
+-            </span>
+-            <span
+-              className={cn(
+-                "font-medium",
+-                active ? "text-foreground" : "text-muted-foreground"
+-              )}
+-            >
+-              {s.label}
+-            </span>
+-            {i < steps.length - 1 && (
+-              <span className="mx-1 h-px w-8 bg-border" aria-hidden />
+-            )}
+-          </li>
+-        );
+-      })}
+-    </ol>
+-  );
+-}
+-
+-function HistoryView() {
+-  const query = trpc.reconciliation.listRuns.useQuery();
+-  const runs = query.data as Array<{
+-    id: string;
+-    ledgerFile: string;
+-    bankFile: string;
+-    createdAt: Date;
+-    totalLedger: number;
+-    totalBank: number;
+-    matchedCount: number;
+-    unmatchedLedgerCount: number;
+-    unmatchedBankCount: number;
+-    user: { name: string };
+-  }> | undefined;
+-  const isLoading = query.isLoading;
+-
+-  if (isLoading) {
+-    return (
+-      <div className="space-y-3">
+-        {Array.from({ length: 4 }).map((_, i) => (
+-          <Skeleton key={i} className="h-20 w-full rounded-lg" />
+-        ))}
+-      </div>
+-    );
+-  }
+-
+-  if (!runs || runs.length === 0) {
+-    return (
+-      <Empty className="rounded-lg border border-border">
+-        <EmptyHeader>
+-          <EmptyMedia variant="icon">
+-            <FileText />
+-          </EmptyMedia>
+-          <EmptyTitle>No reconciliation runs yet</EmptyTitle>
+-          <EmptyDescription>
+-            Start a new reconciliation to see your history here.
+-          </EmptyDescription>
+-        </EmptyHeader>
+-      </Empty>
+-    );
+-  }
+-
+-  return (
+-    <div className="overflow-hidden rounded-lg border border-border">
+-      <div className="divide-y divide-border">
+-        {runs.map((run) => (
+-          <div
+-            key={run.id}
+-            className="flex flex-col gap-3 px-5 py-4 transition-colors hover:bg-muted/50 sm:flex-row sm:items-center sm:justify-between"
+-          >
+-            <div className="min-w-0 space-y-1">
+-              <div className="flex items-center gap-2">
+-                <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+-                <span className="truncate font-medium">
+-                  {run.ledgerFile} + {run.bankFile}
+-                </span>
+-              </div>
+-              <p className="font-mono tabular text-xs text-muted-foreground">
+-                {new Date(run.createdAt).toLocaleDateString()} · {run.user.name}
+-              </p>
+-            </div>
+-            <div className="flex gap-6 text-sm">
+-              <Figure label="Total" value={run.totalLedger + run.totalBank} tone="muted" />
+-              <Figure label="Matched" value={run.matchedCount} tone="matched" />
+-              <Figure
+-                label="Unmatched"
+-                value={run.unmatchedLedgerCount + run.unmatchedBankCount}
+-                tone="unmatched"
+-              />
+-            </div>
+-          </div>
+-        ))}
+-      </div>
+-    </div>
+-  );
+-}
+-
+-function Figure({
+-  label,
+-  value,
+-  tone,
+-}: {
+-  label: string;
+-  value: number;
+-  tone: "muted" | "matched" | "unmatched";
+-}) {
+-  const toneClass = {
+-    muted: "text-foreground",
+-    matched: "text-state-matched",
+-    unmatched: "text-state-unmatched",
+-  }[tone];
+-
+-  return (
+-    <div className="text-center">
+-      <p className={cn("font-mono tabular font-medium", toneClass)}>{value}</p>
+-      <p className="text-xs text-muted-foreground">{label}</p>
+-    </div>
++      <HowItWorks />
++      <Benefits />
++      <Reviews />
++      <ClosingCta signedIn={signedIn} />
++      <SiteFooter />
++    </>
+   );
+ }
+diff --git a/src/app/providers.tsx b/src/app/providers.tsx
+index f26b9ce..aa9f367 100644
+--- a/src/app/providers.tsx
++++ b/src/app/providers.tsx
+@@ -8,12 +8,12 @@ import { QueryProvider } from "./query-provider";
+ 
+ export function Providers({ children }: { children: React.ReactNode }) {
+   return (
+-    <ThemeProvider attribute="class" defaultTheme="light" enableSystem>
++    <ThemeProvider attribute="class" defaultTheme="dark" enableSystem>
+       <QueryProvider>
+         <TooltipProvider>
+           <Toaster />
+           <Navbar />
+-          {children}
++          <main id="main">{children}</main>
+         </TooltipProvider>
+       </QueryProvider>
+     </ThemeProvider>
+diff --git a/src/components/landing/benefits.tsx b/src/components/landing/benefits.tsx
+new file mode 100644
+index 0000000..6f18523
+--- /dev/null
++++ b/src/components/landing/benefits.tsx
+@@ -0,0 +1,86 @@
++"use client";
++
++import { Check, ArrowRight } from "lucide-react";
++import { ConfidenceRing } from "./confidence-ring";
++
++const BENEFITS = [
++  {
++    title: "Catch what eyeballs miss",
++    body: "Transposed digits, a payment split across two deposits, a settlement that landed a day late. Amount, date and description are weighted separately so a near-miss surfaces as a review item instead of vanishing.",
++  },
++  {
++    title: "Your mapping, not a fixed schema",
++    body: "Column names are suggested, never enforced. Change a pairing and the run adapts — no admin has to pre-register a file format.",
++  },
++  {
++    title: "Defensible by default",
++    body: "Every run, every manual override and every note is written to an immutable audit log with who, what and when. Hand it to your auditor as-is.",
++  },
++  {
++    title: "Get your close night back",
++    body: "The tedious 90% resolves on its own. You spend your time on the handful of items that genuinely need judgement.",
++  },
++];
++
++export function Benefits() {
++  return (
++    <section id="benefits" className="section">
++      <div className="section-shell grid gap-14 lg:grid-cols-[1.05fr_0.95fr] lg:items-center lg:gap-20">
++        <div>
++          <div className="reveal">
++            <p className="eyebrow">Benefits</p>
++            <h2 className="display mt-6 text-[clamp(2.25rem,5.5vw,3.75rem)]">
++              Reconciliation that{" "}
++              <span className="italic text-primary">holds up</span>
++            </h2>
++            <p className="mt-5 max-w-xl text-base text-muted-foreground sm:text-lg">
++              The point is not to match everything automatically. It is to be
++              honest about what matched, what did not, and why.
++            </p>
++          </div>
++
++          <ul className="mt-12 space-y-8">
++            {BENEFITS.map((benefit, index) => (
++              <li
++                key={benefit.title}
++                className="reveal flex gap-4"
++                style={{ "--reveal-delay": `${index * 90}ms` } as React.CSSProperties}
++              >
++                <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full border border-primary/40 text-primary">
++                  <Check className="size-3.5" strokeWidth={3} />
++                </span>
++                <div>
++                  <h3 className="text-[1.0625rem] font-medium">{benefit.title}</h3>
++                  <p className="mt-1.5 text-[0.9375rem] leading-relaxed text-muted-foreground">
++                    {benefit.body}
++                  </p>
++                </div>
++              </li>
++            ))}
++          </ul>
++        </div>
++
++        <div
++          className="reveal rounded-2xl border border-border bg-card p-8 sm:p-10"
++          style={{ "--reveal-delay": "160ms" } as React.CSSProperties}
++        >
++          <div className="flex items-center justify-center gap-6 sm:gap-9">
++            <ConfidenceRing value={31} label="Before" tone="unmatched" size={128} />
++            <ArrowRight
++              className="size-5 shrink-0 text-muted-foreground"
++              aria-hidden
++            />
++            <ConfidenceRing value={96} label="After" tone="matched" size={128} />
++          </div>
++
++          <p className="mt-8 text-center text-[0.9375rem] leading-relaxed text-muted-foreground">
++            A representative month: a third of lines cleared by naive
++            exact-amount matching, versus what settles once date tolerance and
++            fuzzy description scoring are applied. The rest lands in review — not
++            silently guessed at.
++          </p>
++        </div>
++      </div>
++    </section>
++  );
++}
+diff --git a/src/components/landing/confidence-ring.tsx b/src/components/landing/confidence-ring.tsx
+new file mode 100644
+index 0000000..edea325
+--- /dev/null
++++ b/src/components/landing/confidence-ring.tsx
+@@ -0,0 +1,109 @@
++"use client";
++
++import { useEffect, useRef, useState } from "react";
++import { cn } from "@/lib/utils";
++
++type Tone = "matched" | "unmatched" | "primary";
++
++const STROKE: Record<Tone, string> = {
++  matched: "var(--state-matched)",
++  unmatched: "var(--state-unmatched)",
++  primary: "var(--primary)",
++};
++
++/**
++ * Percentage dial. The arc is drawn with stroke-dashoffset — a compositor-only
++ * property — so it costs nothing to animate even while the page is scrolling.
++ */
++export function ConfidenceRing({
++  value,
++  label,
++  tone = "matched",
++  size = 118,
++  className,
++}: {
++  value: number;
++  label?: string;
++  tone?: Tone;
++  size?: number;
++  className?: string;
++}) {
++  const ref = useRef<SVGSVGElement>(null);
++  const [shown, setShown] = useState(false);
++
++  useEffect(() => {
++    const node = ref.current;
++    if (!node) return;
++
++    if (
++      !("IntersectionObserver" in window) ||
++      window.matchMedia("(prefers-reduced-motion: reduce)").matches
++    ) {
++      setShown(true);
++      return;
++    }
++
++    const observer = new IntersectionObserver(
++      ([entry]) => {
++        if (!entry.isIntersecting) return;
++        setShown(true);
++        observer.disconnect();
++      },
++      { threshold: 0.4 }
++    );
++
++    observer.observe(node);
++    return () => observer.disconnect();
++  }, []);
++
++  const stroke = 6;
++  const radius = (size - stroke) / 2;
++  const circumference = 2 * Math.PI * radius;
++  const offset = circumference * (1 - (shown ? value : 0) / 100);
++
++  return (
++    <div className={cn("relative", className)} style={{ width: size, height: size }}>
++      <svg
++        ref={ref}
++        width={size}
++        height={size}
++        viewBox={`0 0 ${size} ${size}`}
++        role="img"
++        aria-label={`${label ? `${label}: ` : ""}${value} percent`}
++        className="-rotate-90"
++      >
++        <circle
++          cx={size / 2}
++          cy={size / 2}
++          r={radius}
++          fill="none"
++          stroke="var(--border)"
++          strokeWidth={stroke}
++        />
++        <circle
++          cx={size / 2}
++          cy={size / 2}
++          r={radius}
++          fill="none"
++          stroke={STROKE[tone]}
++          strokeWidth={stroke}
++          strokeLinecap="round"
++          strokeDasharray={circumference}
++          strokeDashoffset={offset}
++          style={{
++            transition: "stroke-dashoffset 1.1s cubic-bezier(0.16, 1, 0.3, 1)",
++          }}
++        />
++      </svg>
++
++      <div className="absolute inset-0 flex flex-col items-center justify-center">
++        <span className="tabular display text-2xl leading-none">{value}%</span>
++        {label && (
++          <span className="mt-1 font-mono text-[0.5625rem] uppercase tracking-[0.16em] text-muted-foreground">
++            {label}
++          </span>
++        )}
++      </div>
++    </div>
++  );
++}
+diff --git a/src/components/landing/footer.tsx b/src/components/landing/footer.tsx
+new file mode 100644
+index 0000000..29f2d31
+--- /dev/null
++++ b/src/components/landing/footer.tsx
+@@ -0,0 +1,83 @@
++"use client";
++
++import Link from "next/link";
++import { ArrowRight, Scale } from "lucide-react";
++import { Button } from "@/components/ui/button";
++
++export function ClosingCta({ signedIn }: { signedIn: boolean }) {
++  return (
++    <section className="section pt-0">
++      <div className="section-shell">
++        <div className="reveal relative overflow-hidden rounded-3xl border border-border bg-card px-7 py-20 text-center sm:px-16">
++          <div
++            className="ember-glow left-1/2 top-1/2 size-[30rem] -translate-x-1/2 -translate-y-1/2"
++            aria-hidden
++          />
++          <h2 className="display mx-auto max-w-3xl text-[clamp(2.25rem,5.5vw,3.75rem)]">
++            Your next close starts{" "}
++            <span className="italic text-primary">tonight</span>
++          </h2>
++          <p className="mx-auto mt-5 max-w-xl text-base text-muted-foreground sm:text-lg">
++            Upload one ledger and one statement and see what reconciles. It takes
++            about as long as opening the spreadsheet would have.
++          </p>
++          <Button
++            render={<Link href={signedIn ? "/app" : "/sign-up"} />}
++            className="group mt-10 h-12 cursor-pointer rounded-full px-8 text-[0.95rem]"
++          >
++            {signedIn ? "Open the app" : "Get started free"}
++            <ArrowRight className="size-4 transition-transform duration-200 group-hover:translate-x-1" />
++          </Button>
++        </div>
++      </div>
++    </section>
++  );
++}
++
++export function SiteFooter() {
++  return (
++    <footer className="border-t border-border px-5 py-12 sm:px-8">
++      <div className="section-shell flex flex-col items-center justify-between gap-6 sm:flex-row">
++        <div className="flex items-center gap-2.5">
++          <span className="flex size-7 items-center justify-center rounded-full bg-primary text-primary-foreground">
++            <Scale className="size-3.5" strokeWidth={2.25} />
++          </span>
++          <span className="display text-lg">
++            Ledger<span className="italic text-primary">Match</span>
++          </span>
++        </div>
++
++        <nav className="flex flex-wrap items-center justify-center gap-x-7 gap-y-2 text-sm text-muted-foreground">
++          <a
++            href="#how-it-works"
++            className="cursor-pointer transition-colors hover:text-foreground"
++          >
++            How it works
++          </a>
++          <a
++            href="#benefits"
++            className="cursor-pointer transition-colors hover:text-foreground"
++          >
++            Benefits
++          </a>
++          <a
++            href="#reviews"
++            className="cursor-pointer transition-colors hover:text-foreground"
++          >
++            Reviews
++          </a>
++          <Link
++            href="/app"
++            className="cursor-pointer transition-colors hover:text-foreground"
++          >
++            Open app
++          </Link>
++        </nav>
++
++        <p className="text-xs text-muted-foreground">
++          © {new Date().getFullYear()} LedgerMatch
++        </p>
++      </div>
++    </footer>
++  );
++}
+diff --git a/src/components/landing/hero.tsx b/src/components/landing/hero.tsx
+new file mode 100644
+index 0000000..0671ffe
+--- /dev/null
++++ b/src/components/landing/hero.tsx
+@@ -0,0 +1,195 @@
++"use client";
++
++import Link from "next/link";
++import { ArrowRight, Check, MoveRight } from "lucide-react";
++import { Button } from "@/components/ui/button";
++import { ConfidenceRing } from "./confidence-ring";
++import { cn } from "@/lib/utils";
++
++const ASSURANCES = [
++  "CSV & Excel in",
++  "Column mapping suggested",
++  "Full audit trail",
++];
++
++export function Hero({ signedIn }: { signedIn: boolean }) {
++  return (
++    <section className="relative overflow-hidden px-5 pb-20 pt-14 sm:px-8 md:pb-28 md:pt-20">
++      <div className="ember-glow left-[-8rem] top-[-6rem] size-[26rem]" aria-hidden />
++      <div className="ember-glow right-[-6rem] top-[14rem] size-[22rem]" aria-hidden />
++
++      <div className="section-shell grid items-center gap-14 lg:grid-cols-[1.05fr_0.95fr] lg:gap-16">
++        {/* ---- Copy ---- */}
++        <div className="reveal">
++          <p className="eyebrow">
++            Ledger <MoveRight className="size-3.5" aria-hidden /> Bank
++          </p>
++
++          <h1 className="display mt-7 text-[clamp(2.85rem,8.5vw,5.5rem)]">
++            Close the books
++            <br />
++            <span className="italic text-primary">without</span> the
++            <br />
++            spreadsheet night
++          </h1>
++
++          <p className="mt-7 max-w-xl text-base leading-relaxed text-muted-foreground sm:text-lg">
++            LedgerMatch is a financial reconciliation tool. Upload your internal
++            ledger export and your bank statement, confirm the column mapping it
++            suggests, and get back every matched pair, every exception, and a
++            timestamped audit trail — in about a minute.
++          </p>
++
++          <div className="mt-9 flex flex-col gap-3 sm:flex-row sm:items-center">
++            <Button
++              render={<Link href={signedIn ? "/app" : "/sign-up"} />}
++              className="group h-12 cursor-pointer rounded-full px-7 text-[0.95rem]"
++            >
++              {signedIn ? "Open the app" : "Start reconciling"}
++              <ArrowRight className="size-4 transition-transform duration-200 group-hover:translate-x-1" />
++            </Button>
++            <Button
++              variant="outline"
++              render={<a href="#how-it-works" />}
++              className="h-12 cursor-pointer rounded-full px-7 text-[0.95rem]"
++            >
++              See how it works
++            </Button>
++          </div>
++
++          <ul className="mt-10 flex flex-wrap gap-x-7 gap-y-3">
++            {ASSURANCES.map((item) => (
++              <li
++                key={item}
++                className="flex items-center gap-2 text-sm text-muted-foreground"
++              >
++                <Check className="size-4 text-primary" strokeWidth={2.5} />
++                {item}
++              </li>
++            ))}
++          </ul>
++        </div>
++
++        {/* ---- Match preview ---- */}
++        <div
++          className="reveal lg:justify-self-end"
++          style={{ "--reveal-delay": "140ms" } as React.CSSProperties}
++        >
++          <MatchPreview />
++        </div>
++      </div>
++    </section>
++  );
++}
++
++function MatchPreview() {
++  return (
++    <div className="relative w-full max-w-lg rounded-2xl border border-border bg-card p-6 shadow-sm sm:p-7">
++      <div className="flex items-start justify-between gap-6">
++        <div className="min-w-0 flex-1 space-y-5">
++          <SourceRow
++            label="Ledger"
++            tone="neutral"
++            date="14 Jul"
++            description="INV-4471 · Meridian Supply Co."
++            amount="18,420.00"
++          />
++          <div className="hairline" />
++          <SourceRow
++            label="Bank"
++            tone="neutral"
++            date="15 Jul"
++            description="ACH CREDIT MERIDIAN SUPPLY"
++            amount="18,420.00"
++          />
++        </div>
++
++        <ConfidenceRing value={98} label="Match" className="shrink-0" />
++      </div>
++
++      <div className="mt-6 flex flex-wrap items-center gap-2">
++        <StatusChip tone="matched">Matched</StatusChip>
++        <span className="text-xs text-muted-foreground">
++          Amount exact · description fuzzy · 1-day settlement offset
++        </span>
++      </div>
++
++      <div className="mt-6 grid grid-cols-3 gap-3 rounded-xl bg-muted/60 p-4">
++        <Stat value="1,284" label="Matched" tone="matched" />
++        <Stat value="37" label="Needs review" tone="review" />
++        <Stat value="6" label="Unmatched" tone="unmatched" />
++      </div>
++    </div>
++  );
++}
++
++function SourceRow({
++  label,
++  date,
++  description,
++  amount,
++}: {
++  label: string;
++  tone: "neutral";
++  date: string;
++  description: string;
++  amount: string;
++}) {
++  return (
++    <div>
++      <p className="font-mono text-[0.6875rem] uppercase tracking-[0.14em] text-muted-foreground">
++        {label}
++      </p>
++      <p className="mt-1.5 truncate text-sm font-medium">{description}</p>
++      <p className="mt-1 flex items-baseline gap-3 text-sm text-muted-foreground">
++        <span className="tabular font-mono text-xs">{date}</span>
++        <span className="tabular font-mono text-foreground">₹{amount}</span>
++      </p>
++    </div>
++  );
++}
++
++function StatusChip({
++  tone,
++  children,
++}: {
++  tone: "matched";
++  children: React.ReactNode;
++}) {
++  return (
++    <span
++      className={cn(
++        "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium",
++        tone === "matched" && "bg-state-matched-bg text-state-matched"
++      )}
++    >
++      <Check className="size-3" strokeWidth={3} />
++      {children}
++    </span>
++  );
++}
++
++function Stat({
++  value,
++  label,
++  tone,
++}: {
++  value: string;
++  label: string;
++  tone: "matched" | "review" | "unmatched";
++}) {
++  const toneClass = {
++    matched: "text-state-matched",
++    review: "text-state-review",
++    unmatched: "text-state-unmatched",
++  }[tone];
++
++  return (
++    <div>
++      <p className={cn("tabular font-mono text-lg font-medium", toneClass)}>
++        {value}
++      </p>
++      <p className="mt-0.5 text-xs text-muted-foreground">{label}</p>
++    </div>
++  );
++}
+diff --git a/src/components/landing/how-it-works.tsx b/src/components/landing/how-it-works.tsx
+new file mode 100644
+index 0000000..59c2e34
+--- /dev/null
++++ b/src/components/landing/how-it-works.tsx
+@@ -0,0 +1,64 @@
++"use client";
++
++import { Upload, Columns3, ScrollText } from "lucide-react";
++
++const STEPS = [
++  {
++    icon: Upload,
++    title: "Upload both files",
++    body: "Drop in your ledger export and your bank statement. CSV or Excel, whatever your accounting package spits out. Nothing to configure first.",
++  },
++  {
++    icon: Columns3,
++    title: "Confirm the mapping",
++    body: "LedgerMatch reads both headers and proposes which column pairs with which, with a confidence score on each. Correct anything it got wrong, then run it.",
++  },
++  {
++    icon: ScrollText,
++    title: "Work the exceptions",
++    body: "Matched pairs settle out of the way. What is left is the short list that actually needs a human — flag, verify, annotate. Every action is written to the audit trail.",
++  },
++];
++
++export function HowItWorks() {
++  return (
++    <section id="how-it-works" className="section">
++      <div className="section-shell">
++        <div className="reveal mx-auto max-w-2xl text-center">
++          <p className="eyebrow">How it works</p>
++          <h2 className="display mt-6 text-[clamp(2.25rem,5.5vw,3.75rem)]">
++            Three steps, about a minute
++          </h2>
++          <p className="mt-5 text-base text-muted-foreground sm:text-lg">
++            No implementation project, no mapping templates to maintain, no
++            spreadsheet gymnastics. Upload, confirm, review.
++          </p>
++        </div>
++
++        <ol className="mt-16 grid gap-10 md:grid-cols-3 md:gap-8">
++          {STEPS.map((step, index) => (
++            <li
++              key={step.title}
++              className="reveal"
++              style={{ "--reveal-delay": `${index * 110}ms` } as React.CSSProperties}
++            >
++              <div className="relative inline-flex">
++                <span className="flex size-14 items-center justify-center rounded-2xl border border-border bg-card text-primary">
++                  <step.icon className="size-6" strokeWidth={1.6} />
++                </span>
++                <span className="tabular absolute -right-2 -top-2 flex size-6 items-center justify-center rounded-full bg-primary font-mono text-[0.6875rem] font-semibold text-primary-foreground">
++                  {index + 1}
++                </span>
++              </div>
++
++              <h3 className="display mt-6 text-2xl">{step.title}</h3>
++              <p className="mt-3 text-[0.9375rem] leading-relaxed text-muted-foreground">
++                {step.body}
++              </p>
++            </li>
++          ))}
++        </ol>
++      </div>
++    </section>
++  );
++}
+diff --git a/src/components/landing/reviews.tsx b/src/components/landing/reviews.tsx
+new file mode 100644
+index 0000000..806b6ac
+--- /dev/null
++++ b/src/components/landing/reviews.tsx
+@@ -0,0 +1,439 @@
++"use client";
++
++import Link from "next/link";
++import { useEffect, useMemo, useState } from "react";
++import { Quote, Loader2, PencilLine } from "lucide-react";
++import { toast } from "sonner";
++
++import { Button } from "@/components/ui/button";
++import { Input } from "@/components/ui/input";
++import { Label } from "@/components/ui/label";
++import { Textarea } from "@/components/ui/textarea";
++import { Skeleton } from "@/components/ui/skeleton";
++import { trpc } from "@/lib/trpc";
++import { useAuth } from "@/hooks/use-auth";
++import { StarRating, StarRatingInput } from "./star-rating";
++import { cn } from "@/lib/utils";
++
++type ReviewCard = {
++  id: string;
++  rating: number;
++  title: string | null;
++  body: string;
++  role: string | null;
++  author: string;
++};
++
++/*
++  Shown only while nobody has reviewed yet, so the marquee is never an empty
++  strip on a fresh install. Replaced entirely by real rows as soon as one exists.
++*/
++const PLACEHOLDERS: ReviewCard[] = [
++  {
++    id: "seed-1",
++    rating: 5,
++    title: "Month-end went from two days to an afternoon",
++    body: "The suggested column mapping got our SAP export right on the first try. What used to be a two-day VLOOKUP marathon is now something I finish before lunch.",
++    role: "Financial controller",
++    author: "Priya N.",
++  },
++  {
++    id: "seed-2",
++    rating: 5,
++    title: "The exceptions list is the whole product",
++    body: "I do not want a tool that claims 100% automatic. I want the 40 lines that need me, separated from the 1,200 that do not. This does exactly that.",
++    role: "Senior accountant",
++    author: "Marcus B.",
++  },
++  {
++    id: "seed-3",
++    rating: 5,
++    title: "Audit trail saved us in review",
++    body: "Our auditor asked why a particular entry was manually verified in March. Two clicks, full history, who did it and when. That conversation lasted a minute.",
++    role: "Finance manager",
++    author: "Ayesha K.",
++  },
++  {
++    id: "seed-4",
++    rating: 4,
++    title: "Catches the near-misses",
++    body: "A vendor paid one invoice as two transfers on different days. Flagged for review rather than dropped. That is the behaviour I want.",
++    role: "AP lead",
++    author: "Daniel O.",
++  },
++  {
++    id: "seed-5",
++    rating: 5,
++    title: "No implementation project",
++    body: "I uploaded a CSV and had results the same afternoon. No onboarding call, no schema registration, no consultant.",
++    role: "Founder, small practice",
++    author: "Ritu S.",
++  },
++  {
++    id: "seed-6",
++    rating: 5,
++    title: "Reads bank descriptions properly",
++    body: "Bank narration lines are noisy by nature. Fuzzy description scoring on top of amount and date matching does most of the work our juniors used to.",
++    role: "Reconciliation analyst",
++    author: "Tomás L.",
++  },
++];
++
++export function Reviews() {
++  const { session, isLoading: isAuthLoading } = useAuth();
++  const topQuery = trpc.reviews.listTop.useQuery({ limit: 14 });
++  const statsQuery = trpc.reviews.stats.useQuery();
++
++  const reviews: ReviewCard[] =
++    topQuery.data && topQuery.data.length > 0 ? topQuery.data : PLACEHOLDERS;
++
++  const featured = useMemo(
++    () =>
++      [...reviews].sort(
++        (a, b) => b.rating - a.rating || b.body.length - a.body.length
++      )[0],
++    [reviews]
++  );
++
++  const rest = reviews.filter((review) => review.id !== featured?.id);
++  const rowA = rest.filter((_, index) => index % 2 === 0);
++  const rowB = rest.filter((_, index) => index % 2 === 1);
++
++  return (
++    <section id="reviews" className="section">
++      <div className="section-shell">
++        <div className="reveal mx-auto max-w-2xl text-center">
++          <p className="eyebrow">Reviews</p>
++          <h2 className="display mt-6 text-[clamp(2.25rem,5.5vw,3.75rem)]">
++            What finance teams say
++          </h2>
++          {statsQuery.data && statsQuery.data.total > 0 ? (
++            <div className="mt-5 flex items-center justify-center gap-3">
++              <StarRating value={Math.round(statsQuery.data.average)} size="md" />
++              <span className="text-sm text-muted-foreground">
++                <span className="tabular font-mono text-foreground">
++                  {statsQuery.data.average.toFixed(1)}
++                </span>{" "}
++                from {statsQuery.data.total}{" "}
++                {statsQuery.data.total === 1 ? "review" : "reviews"}
++              </span>
++            </div>
++          ) : (
++            <p className="mt-5 text-base text-muted-foreground sm:text-lg">
++              Controllers, accountants and auditors closing their books with
++              LedgerMatch.
++            </p>
++          )}
++        </div>
++      </div>
++
++      {/* ---- Featured quote ---- */}
++      {featured && (
++        <div className="section-shell mt-14">
++          <blockquote className="reveal rounded-2xl border border-border bg-card px-7 py-12 text-center sm:px-14 sm:py-16">
++            <Quote className="mx-auto size-8 text-primary" strokeWidth={1.5} />
++            <p className="display mx-auto mt-7 max-w-3xl text-[clamp(1.5rem,3.4vw,2.4rem)] leading-[1.25]">
++              &ldquo;{featured.title ?? featured.body}&rdquo;
++            </p>
++            <footer className="mt-8 text-sm text-muted-foreground">
++              — {featured.author}
++              {featured.role ? `, ${featured.role}` : ""}
++            </footer>
++          </blockquote>
++        </div>
++      )}
++
++      {/* ---- Scrolling top-rated reviews ---- */}
++      <div className="mt-8 space-y-5">
++        {topQuery.isLoading ? (
++          <MarqueeSkeleton />
++        ) : (
++          <>
++            <MarqueeRow reviews={rowA} duration="58s" />
++            {rowB.length > 0 && (
++              <MarqueeRow reviews={rowB} duration="72s" direction="reverse" />
++            )}
++          </>
++        )}
++      </div>
++
++      <p className="section-shell mt-5 text-center text-xs text-muted-foreground">
++        Top-rated reviews · hover to pause
++      </p>
++
++      {/* ---- Write a review ---- */}
++      <div className="section-shell mt-20">
++        <ReviewForm signedIn={Boolean(session)} isAuthLoading={isAuthLoading} />
++      </div>
++    </section>
++  );
++}
++
++/* -------------------------------------------------------------------------- */
++/*  Marquee                                                                    */
++/* -------------------------------------------------------------------------- */
++
++function MarqueeRow({
++  reviews,
++  duration,
++  direction,
++}: {
++  reviews: ReviewCard[];
++  duration: string;
++  direction?: "reverse";
++}) {
++  if (reviews.length === 0) return null;
++
++  // Repeat until the track is comfortably wider than any viewport, then render
++  // it twice — the -50% keyframe lands exactly on the seam, so the loop is
++  // continuous with no visible jump.
++  const repeats = Math.max(2, Math.ceil(6 / reviews.length));
++  const sequence = Array.from({ length: repeats }, () => reviews).flat();
++
++  return (
++    <div
++      className="marquee"
++      style={{ "--marquee-duration": duration } as React.CSSProperties}
++    >
++      {[0, 1].map((copy) => (
++        <div
++          key={copy}
++          className="marquee-track"
++          data-direction={direction}
++          aria-hidden={copy === 1}
++        >
++          {sequence.map((review, index) => (
++            <ReviewTile key={`${copy}-${review.id}-${index}`} review={review} />
++          ))}
++        </div>
++      ))}
++    </div>
++  );
++}
++
++function ReviewTile({ review }: { review: ReviewCard }) {
++  return (
++    <figure
++      tabIndex={0}
++      className={cn(
++        "flex w-[19rem] shrink-0 flex-col rounded-xl border border-border bg-card p-6 sm:w-[22rem]",
++        "transition-colors duration-300 hover:border-primary/40",
++        "focus-visible:outline-none focus-visible:border-primary/60"
++      )}
++    >
++      <StarRating value={review.rating} />
++      {review.title && (
++        <p className="mt-4 text-[0.9375rem] font-medium leading-snug">
++          {review.title}
++        </p>
++      )}
++      <blockquote className="mt-2.5 line-clamp-5 text-sm leading-relaxed text-muted-foreground">
++        {review.body}
++      </blockquote>
++      <figcaption className="mt-5 flex items-center gap-3 border-t border-border pt-4">
++        <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent font-mono text-xs font-medium text-accent-foreground">
++          {review.author.charAt(0).toUpperCase()}
++        </span>
++        <span className="min-w-0">
++          <span className="block truncate text-[0.8125rem] font-medium">
++            {review.author}
++          </span>
++          {review.role && (
++            <span className="block truncate text-xs text-muted-foreground">
++              {review.role}
++            </span>
++          )}
++        </span>
++      </figcaption>
++    </figure>
++  );
++}
++
++function MarqueeSkeleton() {
++  return (
++    <div className="marquee">
++      <div className="flex gap-5 px-5">
++        {Array.from({ length: 5 }).map((_, index) => (
++          <Skeleton
++            key={index}
++            className="h-56 w-[19rem] shrink-0 rounded-xl sm:w-[22rem]"
++          />
++        ))}
++      </div>
++    </div>
++  );
++}
++
++/* -------------------------------------------------------------------------- */
++/*  Submission form                                                            */
++/* -------------------------------------------------------------------------- */
++
++function ReviewForm({
++  signedIn,
++  isAuthLoading,
++}: {
++  signedIn: boolean;
++  isAuthLoading: boolean;
++}) {
++  const utils = trpc.useUtils();
++  const mineQuery = trpc.reviews.mine.useQuery(undefined, { enabled: signedIn });
++
++  const [rating, setRating] = useState(5);
++  const [title, setTitle] = useState("");
++  const [role, setRole] = useState("");
++  const [body, setBody] = useState("");
++
++  // Prefill once the user's existing review arrives, so resubmitting edits
++  // rather than silently overwriting from a blank form.
++  useEffect(() => {
++    const mine = mineQuery.data;
++    if (!mine) return;
++    setRating(mine.rating);
++    setTitle(mine.title ?? "");
++    setRole(mine.role ?? "");
++    setBody(mine.body);
++  }, [mineQuery.data]);
++
++  const submit = trpc.reviews.submit.useMutation({
++    onSuccess: () => {
++      toast.success("Thanks — your review is live.");
++      utils.reviews.listTop.invalidate();
++      utils.reviews.stats.invalidate();
++      utils.reviews.mine.invalidate();
++    },
++    onError: (error) => toast.error(error.message),
++  });
++
++  const isEditing = Boolean(mineQuery.data);
++  const tooShort = body.trim().length < 12;
++
++  const handleSubmit = (event: React.FormEvent) => {
++    event.preventDefault();
++    if (tooShort) {
++      toast.error("Tell us a little more — at least a sentence.");
++      return;
++    }
++    submit.mutate({
++      rating,
++      body: body.trim(),
++      title: title.trim() || undefined,
++      role: role.trim() || undefined,
++    });
++  };
++
++  return (
++    <div className="reveal mx-auto max-w-2xl rounded-2xl border border-border bg-card p-7 sm:p-10">
++      <div className="flex items-start gap-3">
++        <PencilLine className="mt-1 size-5 shrink-0 text-primary" strokeWidth={1.75} />
++        <div>
++          <h3 className="display text-2xl">
++            {isEditing ? "Update your review" : "Add your review"}
++          </h3>
++          <p className="mt-1.5 text-sm text-muted-foreground">
++            {isEditing
++              ? "You have already reviewed LedgerMatch. Submitting again replaces what you wrote."
++              : "Used LedgerMatch for a close? Tell other finance teams how it went."}
++          </p>
++        </div>
++      </div>
++
++      {isAuthLoading ? (
++        <div className="mt-8 space-y-4">
++          <Skeleton className="h-9 w-40" />
++          <Skeleton className="h-28 w-full" />
++        </div>
++      ) : !signedIn ? (
++        <div className="mt-8 rounded-xl border border-dashed border-border px-6 py-8 text-center">
++          <p className="text-sm text-muted-foreground">
++            Reviews are tied to an account so they stay accountable.
++          </p>
++          <div className="mt-5 flex flex-col justify-center gap-2.5 sm:flex-row">
++            <Button
++              render={<Link href="/sign-in" />}
++              className="h-10 cursor-pointer rounded-full px-6"
++            >
++              Sign in to review
++            </Button>
++            <Button
++              variant="outline"
++              render={<Link href="/sign-up" />}
++              className="h-10 cursor-pointer rounded-full px-6"
++            >
++              Create an account
++            </Button>
++          </div>
++        </div>
++      ) : (
++        <form onSubmit={handleSubmit} className="mt-8 space-y-6">
++          <div className="space-y-2.5">
++            <Label>Rating</Label>
++            <StarRatingInput
++              value={rating}
++              onChange={setRating}
++              disabled={submit.isPending}
++            />
++          </div>
++
++          <div className="grid gap-5 sm:grid-cols-2">
++            <div className="space-y-2">
++              <Label htmlFor="review-title">Headline</Label>
++              <Input
++                id="review-title"
++                value={title}
++                maxLength={80}
++                placeholder="Cut our close from two days to one"
++                onChange={(event) => setTitle(event.target.value)}
++                disabled={submit.isPending}
++              />
++            </div>
++            <div className="space-y-2">
++              <Label htmlFor="review-role">Your role</Label>
++              <Input
++                id="review-role"
++                value={role}
++                maxLength={60}
++                placeholder="Financial controller"
++                onChange={(event) => setRole(event.target.value)}
++                disabled={submit.isPending}
++              />
++            </div>
++          </div>
++
++          <div className="space-y-2">
++            <div className="flex items-baseline justify-between">
++              <Label htmlFor="review-body">Your review</Label>
++              <span
++                className={cn(
++                  "tabular font-mono text-xs",
++                  body.length > 600 ? "text-destructive" : "text-muted-foreground"
++                )}
++              >
++                {body.length}/600
++              </span>
++            </div>
++            <Textarea
++              id="review-body"
++              value={body}
++              maxLength={600}
++              rows={5}
++              required
++              placeholder="What did you reconcile, and how did it go?"
++              onChange={(event) => setBody(event.target.value)}
++              disabled={submit.isPending}
++              className="resize-y"
++            />
++          </div>
++
++          <Button
++            type="submit"
++            disabled={submit.isPending || tooShort}
++            className="h-11 w-full cursor-pointer rounded-full sm:w-auto sm:px-8"
++          >
++            {submit.isPending && <Loader2 className="size-4 animate-spin" />}
++            {isEditing ? "Update review" : "Post review"}
++          </Button>
++        </form>
++      )}
++    </div>
++  );
++}
+diff --git a/src/components/landing/star-rating.tsx b/src/components/landing/star-rating.tsx
+new file mode 100644
+index 0000000..a26b7a3
+--- /dev/null
++++ b/src/components/landing/star-rating.tsx
+@@ -0,0 +1,93 @@
++"use client";
++
++import { useState } from "react";
++import { Star } from "lucide-react";
++import { cn } from "@/lib/utils";
++
++const VALUES = [1, 2, 3, 4, 5];
++
++export function StarRating({
++  value,
++  size = "sm",
++  className,
++}: {
++  value: number;
++  size?: "sm" | "md";
++  className?: string;
++}) {
++  const dimension = size === "md" ? "size-5" : "size-4";
++
++  return (
++    <div
++      className={cn("flex items-center gap-1", className)}
++      role="img"
++      aria-label={`${value} out of 5 stars`}
++    >
++      {VALUES.map((star) => (
++        <Star
++          key={star}
++          className={cn(
++            dimension,
++            star <= value
++              ? "fill-primary text-primary"
++              : "fill-transparent text-border"
++          )}
++          strokeWidth={1.5}
++          aria-hidden
++        />
++      ))}
++    </div>
++  );
++}
++
++export function StarRatingInput({
++  value,
++  onChange,
++  disabled,
++}: {
++  value: number;
++  onChange: (value: number) => void;
++  disabled?: boolean;
++}) {
++  const [hovered, setHovered] = useState(0);
++  const active = hovered || value;
++
++  return (
++    <div
++      className="flex items-center gap-1"
++      onMouseLeave={() => setHovered(0)}
++      role="radiogroup"
++      aria-label="Rating"
++    >
++      {VALUES.map((star) => (
++        <button
++          key={star}
++          type="button"
++          role="radio"
++          aria-checked={value === star}
++          aria-label={`${star} star${star === 1 ? "" : "s"}`}
++          disabled={disabled}
++          onMouseEnter={() => setHovered(star)}
++          onFocus={() => setHovered(star)}
++          onBlur={() => setHovered(0)}
++          onClick={() => onChange(star)}
++          className={cn(
++            "cursor-pointer rounded-sm p-0.5 transition-transform duration-150",
++            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
++            "hover:scale-110 disabled:cursor-not-allowed disabled:opacity-50"
++          )}
++        >
++          <Star
++            className={cn(
++              "size-6 transition-colors duration-150",
++              star <= active
++                ? "fill-primary text-primary"
++                : "fill-transparent text-border"
++            )}
++            strokeWidth={1.5}
++          />
++        </button>
++      ))}
++    </div>
++  );
++}
+diff --git a/src/components/navbar.tsx b/src/components/navbar.tsx
+index 3e0d3bd..f0b73f6 100644
+--- a/src/components/navbar.tsx
++++ b/src/components/navbar.tsx
+@@ -1,9 +1,11 @@
+ "use client";
+ 
+ import Link from "next/link";
++import { usePathname } from "next/navigation";
++import { useEffect, useState } from "react";
+ import { useTheme } from "next-themes";
+ import { useAuth } from "@/hooks/use-auth";
+-import { User, LogOut, FileText, Sun, Moon } from "lucide-react";
++import { User, LogOut, Sun, Moon, ArrowRight, Scale } from "lucide-react";
+ import { Button } from "@/components/ui/button";
+ import {
+   DropdownMenu,
+@@ -14,78 +16,177 @@ import {
+   DropdownMenuSeparator,
+   DropdownMenuTrigger,
+ } from "@/components/ui/dropdown-menu";
++import { cn } from "@/lib/utils";
++
++const MARKETING_LINKS = [
++  { href: "#how-it-works", label: "How it works" },
++  { href: "#benefits", label: "Benefits" },
++  { href: "#reviews", label: "Reviews" },
++];
+ 
+ export function Navbar() {
++  const pathname = usePathname();
+   const { session, isLoading, signOut } = useAuth();
+-  const { theme, setTheme } = useTheme();
++  const { resolvedTheme, setTheme } = useTheme();
++  const [mounted, setMounted] = useState(false);
++  const [lifted, setLifted] = useState(false);
++
++  const isLanding = pathname === "/";
++
++  useEffect(() => setMounted(true), []);
++
++  useEffect(() => {
++    if (!isLanding) return;
++
++    // Passive listener + rAF coalescing: the scroll handler never blocks the
++    // compositor, so the header state change costs nothing at 60fps.
++    let frame = 0;
++    const onScroll = () => {
++      if (frame) return;
++      frame = window.requestAnimationFrame(() => {
++        setLifted(window.scrollY > 16);
++        frame = 0;
++      });
++    };
++
++    onScroll();
++    window.addEventListener("scroll", onScroll, { passive: true });
++    return () => {
++      window.removeEventListener("scroll", onScroll);
++      if (frame) window.cancelAnimationFrame(frame);
++    };
++  }, [isLanding]);
+ 
+   const user = session?.user;
+ 
+   return (
+-    <nav className="border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 sticky top-0 z-50">
+-      <div className="container flex h-16 items-center justify-between mx-auto px-4">
+-        <Link href="/" className="flex items-center space-x-2">
+-          <FileText className="h-6 w-6 text-primary" />
+-          <span className="font-bold text-xl tracking-tight text-primary">LedgerMatch</span>
++    <header
++      className={cn(
++        "sticky top-0 z-50 transition-colors duration-300",
++        isLanding && !lifted
++          ? "border-b border-transparent bg-transparent"
++          : "border-b border-border bg-background/85 backdrop-blur-md"
++      )}
++    >
++      <nav className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-6 px-5 sm:px-8">
++        <Link
++          href="/"
++          className="group flex shrink-0 items-center gap-2.5 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
++        >
++          <span className="flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground">
++            <Scale className="size-4" strokeWidth={2.25} />
++          </span>
++          <span className="display text-xl tracking-tight">
++            Ledger<span className="italic text-primary">Match</span>
++          </span>
+         </Link>
+-        <div className="flex items-center space-x-4">
++
++        {isLanding && (
++          <div className="hidden items-center gap-8 md:flex">
++            {MARKETING_LINKS.map((link) => (
++              <a
++                key={link.href}
++                href={link.href}
++                className="cursor-pointer rounded-sm text-sm text-muted-foreground transition-colors duration-200 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background"
++              >
++                {link.label}
++              </a>
++            ))}
++          </div>
++        )}
++
++        <div className="flex items-center gap-2">
+           <Button
+             variant="ghost"
+             size="icon"
+-            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+-            className="h-9 w-9"
++            aria-label="Toggle colour theme"
++            onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
++            className="size-9 cursor-pointer text-muted-foreground hover:text-foreground"
+           >
+-            <Sun className="h-4 w-4 rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
+-            <Moon className="absolute h-4 w-4 rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100" />
+-            <span className="sr-only">Toggle theme</span>
++            {mounted && resolvedTheme === "dark" ? (
++              <Sun className="size-4" />
++            ) : (
++              <Moon className="size-4" />
++            )}
+           </Button>
+ 
+           {isLoading ? (
+-            <div className="h-8 w-8 animate-pulse rounded-full bg-muted" />
++            <div className="size-8 animate-pulse rounded-full bg-muted" />
+           ) : session ? (
+-            <DropdownMenu>
+-              <DropdownMenuTrigger
+-                render={
+-                  <Button
+-                    variant="ghost"
+-                    className="relative h-8 w-8 rounded-full"
+-                  />
+-                }
+-              >
+-                <div className="flex h-full w-full items-center justify-center rounded-full bg-muted">
+-                  <User className="h-4 w-4" />
+-                </div>
+-              </DropdownMenuTrigger>
+-              <DropdownMenuContent className="w-56" align="end">
+-                <DropdownMenuGroup>
+-                  <DropdownMenuLabel className="font-normal">
+-                    <div className="flex flex-col space-y-1">
+-                      <p className="text-sm font-medium leading-none">{user?.name || "User"}</p>
+-                      <p className="text-xs leading-none text-muted-foreground">
+-                        {user?.email}
+-                      </p>
+-                    </div>
+-                  </DropdownMenuLabel>
+-                  <DropdownMenuSeparator />
+-                  <DropdownMenuItem onClick={() => signOut()}>
+-                    <LogOut className="mr-2 h-4 w-4" />
+-                    <span>Log out</span>
+-                  </DropdownMenuItem>
+-                </DropdownMenuGroup>
+-              </DropdownMenuContent>
+-            </DropdownMenu>
++            <div className="flex items-center gap-2">
++              {isLanding && (
++                <Button
++                  render={<Link href="/app" />}
++                  className="group hidden cursor-pointer rounded-full sm:inline-flex"
++                >
++                  Open app
++                  <ArrowRight className="size-4 transition-transform duration-200 group-hover:translate-x-0.5" />
++                </Button>
++              )}
++              <DropdownMenu>
++                <DropdownMenuTrigger
++                  render={
++                    <Button
++                      variant="ghost"
++                      aria-label="Account menu"
++                      className="relative size-8 cursor-pointer rounded-full"
++                    />
++                  }
++                >
++                  <div className="flex size-full items-center justify-center rounded-full bg-muted">
++                    <User className="size-4" />
++                  </div>
++                </DropdownMenuTrigger>
++                <DropdownMenuContent className="w-56" align="end">
++                  <DropdownMenuGroup>
++                    <DropdownMenuLabel className="font-normal">
++                      <div className="flex flex-col space-y-1">
++                        <p className="text-sm font-medium leading-none">
++                          {user?.name || "User"}
++                        </p>
++                        <p className="text-xs leading-none text-muted-foreground">
++                          {user?.email}
++                        </p>
++                      </div>
++                    </DropdownMenuLabel>
++                    <DropdownMenuSeparator />
++                    <DropdownMenuItem
++                      className="cursor-pointer"
++                      render={<Link href="/app" />}
++                    >
++                      Open app
++                    </DropdownMenuItem>
++                    <DropdownMenuItem
++                      className="cursor-pointer"
++                      onClick={() => signOut()}
++                    >
++                      <LogOut className="mr-2 size-4" />
++                      <span>Log out</span>
++                    </DropdownMenuItem>
++                  </DropdownMenuGroup>
++                </DropdownMenuContent>
++              </DropdownMenu>
++            </div>
+           ) : (
+             <>
+-              <Link href="/sign-in">
+-                <Button variant="ghost">Sign In</Button>
+-              </Link>
+-              <Link href="/sign-up">
+-                <Button>Sign Up</Button>
+-              </Link>
++              <Button
++                variant="ghost"
++                render={<Link href="/sign-in" />}
++                className="cursor-pointer"
++              >
++                Sign in
++              </Button>
++              <Button
++                render={<Link href="/sign-up" />}
++                className="group cursor-pointer rounded-full"
++              >
++                Get started
++                <ArrowRight className="size-4 transition-transform duration-200 group-hover:translate-x-0.5" />
++              </Button>
+             </>
+           )}
+         </div>
+-      </div>
+-    </nav>
++      </nav>
++    </header>
+   );
+ }
+diff --git a/src/hooks/use-auth.ts b/src/hooks/use-auth.ts
+index 4b07d55..84f952f 100644
+--- a/src/hooks/use-auth.ts
++++ b/src/hooks/use-auth.ts
+@@ -29,7 +29,7 @@ export function useAuth() {
+     onSuccess: () => {
+       toast.success("Signed in successfully");
+       utils.auth.session.invalidate();
+-      router.push("/");
++      router.push("/app");
+     },
+     onError: (error) => {
+       toast.error(error.message);
+@@ -53,7 +53,7 @@ export function useAuth() {
+     onSuccess: () => {
+       toast.success("Email verified successfully");
+       utils.auth.session.invalidate();
+-      router.push("/");
++      router.push("/app");
+     },
+     onError: (error) => {
+       toast.error(error.message);
+@@ -103,7 +103,7 @@ export function useAuth() {
+     onSuccess: () => {
+       toast.success("Signed out successfully");
+       utils.auth.session.invalidate();
+-      router.push("/sign-in");
++      router.push("/");
+     },
+     onError: (error) => {
+       toast.error(error.message);
+diff --git a/src/hooks/use-reveal.ts b/src/hooks/use-reveal.ts
+new file mode 100644
+index 0000000..55d9dd8
+--- /dev/null
++++ b/src/hooks/use-reveal.ts
+@@ -0,0 +1,46 @@
++"use client";
++
++import { useEffect } from "react";
++
++/**
++ * Reveals every `.reveal` element inside the document as it enters the viewport
++ * by flipping `data-shown`. The transition itself lives in globals.css, so this
++ * hook only ever touches a single data attribute — no per-frame JS, no layout
++ * reads, and nothing that can jank the scroll.
++ *
++ * Elements are unobserved once shown, so a long page settles to zero observers.
++ */
++export function useReveal() {
++  useEffect(() => {
++    const nodes = Array.from(
++      document.querySelectorAll<HTMLElement>(".reveal:not([data-shown])")
++    );
++
++    if (nodes.length === 0) return;
++
++    const prefersReducedMotion = window.matchMedia(
++      "(prefers-reduced-motion: reduce)"
++    ).matches;
++
++    if (prefersReducedMotion || !("IntersectionObserver" in window)) {
++      nodes.forEach((node) => node.setAttribute("data-shown", "true"));
++      return;
++    }
++
++    const observer = new IntersectionObserver(
++      (entries) => {
++        entries.forEach((entry) => {
++          if (!entry.isIntersecting) return;
++          entry.target.setAttribute("data-shown", "true");
++          observer.unobserve(entry.target);
++        });
++      },
++      // Fire a little before the element is fully on screen so the motion has
++      // finished by the time the reader's eye arrives.
++      { rootMargin: "0px 0px -12% 0px", threshold: 0.08 }
++    );
++
++    nodes.forEach((node) => observer.observe(node));
++    return () => observer.disconnect();
++  }, []);
++}
+diff --git a/src/server/api/root.ts b/src/server/api/root.ts
+index e2da2ed..6d1afd4 100644
+--- a/src/server/api/root.ts
++++ b/src/server/api/root.ts
+@@ -2,6 +2,7 @@ import { authRouter } from "./routers/auth";
+ import { usersRouter } from "./routers/users";
+ import { reconciliationRouter } from "./routers/reconciliation";
+ import { auditRouter } from "./routers/audit";
++import { reviewsRouter } from "./routers/reviews";
+ import { createTRPCRouter } from "./trpc";
+ 
+ export const appRouter = createTRPCRouter({
+@@ -9,6 +10,7 @@ export const appRouter = createTRPCRouter({
+   users: usersRouter,
+   reconciliation: reconciliationRouter,
+   audit: auditRouter,
++  reviews: reviewsRouter,
+ });
+ 
+ export type AppRouter = typeof appRouter;
+diff --git a/src/server/api/routers/reviews.ts b/src/server/api/routers/reviews.ts
+new file mode 100644
+index 0000000..c5b70e0
+--- /dev/null
++++ b/src/server/api/routers/reviews.ts
+@@ -0,0 +1,149 @@
++import { z } from "zod";
++import { createTRPCRouter, protectedProcedure, publicProcedure } from "../trpc";
++
++const reviewInput = z.object({
++  rating: z.number().int().min(1).max(5),
++  title: z.string().trim().max(80).optional(),
++  body: z.string().trim().min(12, "Tell us a little more.").max(600),
++  role: z.string().trim().max(60).optional(),
++});
++
++/** Shape the landing page consumes. Never leaks email or user id. */
++function toPublicReview(review: {
++  id: string;
++  rating: number;
++  title: string | null;
++  body: string;
++  role: string | null;
++  createdAt: Date;
++  user: { name: string };
++}) {
++  const [first = "", second = ""] = review.user.name.trim().split(/\s+/);
++
++  return {
++    id: review.id,
++    rating: review.rating,
++    title: review.title,
++    body: review.body,
++    role: review.role,
++    createdAt: review.createdAt,
++    // "Anurag S." — enough to feel human, not enough to identify anyone.
++    author: second ? `${first} ${second.charAt(0).toUpperCase()}.` : first,
++  };
++}
++
++export type PublicReview = ReturnType<typeof toPublicReview>;
++
++export const reviewsRouter = createTRPCRouter({
++  /**
++   * Top-rated reviews for the landing marquee. Public — the landing page is
++   * reachable signed out, so this must not require a session.
++   */
++  listTop: publicProcedure
++    .input(z.object({ limit: z.number().int().min(1).max(24).default(12) }).optional())
++    .query(async ({ ctx, input }) => {
++      const prisma = await ctx.getPrisma();
++
++      const reviews = await prisma.review.findMany({
++        where: { rating: { gte: 4 } },
++        orderBy: [
++          { featured: "desc" },
++          { rating: "desc" },
++          { createdAt: "desc" },
++        ],
++        take: input?.limit ?? 12,
++        include: { user: { select: { name: true } } },
++      });
++
++      return reviews.map(toPublicReview);
++    }),
++
++  list: publicProcedure
++    .input(
++      z
++        .object({
++          limit: z.number().int().min(1).max(50).default(20),
++          offset: z.number().int().min(0).default(0),
++        })
++        .optional()
++    )
++    .query(async ({ ctx, input }) => {
++      const prisma = await ctx.getPrisma();
++
++      const [reviews, total] = await Promise.all([
++        prisma.review.findMany({
++          orderBy: { createdAt: "desc" },
++          take: input?.limit ?? 20,
++          skip: input?.offset ?? 0,
++          include: { user: { select: { name: true } } },
++        }),
++        prisma.review.count(),
++      ]);
++
++      return { reviews: reviews.map(toPublicReview), total };
++    }),
++
++  stats: publicProcedure.query(async ({ ctx }) => {
++    const prisma = await ctx.getPrisma();
++
++    const [aggregate, total] = await Promise.all([
++      prisma.review.aggregate({ _avg: { rating: true } }),
++      prisma.review.count(),
++    ]);
++
++    return {
++      average: aggregate._avg.rating ?? 0,
++      total,
++    };
++  }),
++
++  /** The signed-in user's own review, so the form can prefill for editing. */
++  mine: protectedProcedure.query(async ({ ctx }) => {
++    const prisma = await ctx.getPrisma();
++
++    return prisma.review.findUnique({
++      where: { userId: ctx.session.user.id },
++    });
++  }),
++
++  /** One review per user — resubmitting edits in place instead of duplicating. */
++  submit: protectedProcedure
++    .input(reviewInput)
++    .mutation(async ({ ctx, input }) => {
++      const prisma = await ctx.getPrisma();
++      const userId = ctx.session.user.id;
++
++      const data = {
++        rating: input.rating,
++        title: input.title || null,
++        body: input.body,
++        role: input.role || null,
++      };
++
++      const review = await prisma.review.upsert({
++        where: { userId },
++        create: { userId, ...data },
++        update: data,
++      });
++
++      await prisma.auditLog.create({
++        data: {
++          userId,
++          action: "REVIEW_SUBMITTED",
++          details: { reviewId: review.id, rating: review.rating },
++        },
++      });
++
++      return review;
++    }),
++
++  remove: protectedProcedure.mutation(async ({ ctx }) => {
++    const prisma = await ctx.getPrisma();
++
++    await prisma.review.deleteMany({
++      where: { userId: ctx.session.user.id },
++    });
++
++    return { success: true };
++  }),
++});

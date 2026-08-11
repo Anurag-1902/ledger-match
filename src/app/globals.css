@@ -8,6 +8,7 @@
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --font-sans: var(--font-sans);
+  --font-display: var(--font-display), Georgia, "Times New Roman", serif;
   --font-mono: var(--font-mono-figures), ui-monospace, SFMono-Regular, "SF Mono",
     Consolas, "Liberation Mono", Menlo, monospace;
   --color-sidebar-ring: var(--sidebar-ring);
@@ -40,7 +41,7 @@
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
 
-  /* Reconciliation state colors — three states, not two */
+  /* Reconciliation state colors — four states, not two */
   --color-state-matched: var(--state-matched);
   --color-state-matched-bg: var(--state-matched-bg);
   --color-state-unmatched: var(--state-unmatched);
@@ -57,129 +58,172 @@
   --radius-2xl: calc(var(--radius) + 8px);
   --radius-3xl: calc(var(--radius) + 12px);
   --radius-4xl: calc(var(--radius) + 16px);
-  --font-heading: var(--font-sans);
+  --font-heading: var(--font-display), Georgia, serif;
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-marquee: marquee var(--marquee-duration, 46s) linear infinite;
+  --animate-marquee-reverse: marquee-reverse var(--marquee-duration, 56s) linear
+    infinite;
+
+  @keyframes marquee {
+    from {
+      transform: translate3d(0, 0, 0);
+    }
+    to {
+      transform: translate3d(-50%, 0, 0);
+    }
+  }
+  @keyframes marquee-reverse {
+    from {
+      transform: translate3d(-50%, 0, 0);
+    }
+    to {
+      transform: translate3d(0, 0, 0);
+    }
+  }
 }
 
 /*
-  "Ledger" palette.
-  Light mode is the default (finance tools are used in daylight).
-  Accent is a restrained deep teal — no purple, no gold glow.
-  Hue reference: paper ~92, ink/slate ~252, teal ~178,
-  green ~158, amber ~78, red ~27, verified-blue ~232.
+  "Ledger — Ember" palette.
+
+  Dark is the primary mode: reconciliation is long-session, high-density work and
+  the reference direction is a deep warm ink ground with a single ember accent.
+  Light mode is warm paper, not sterile white, so both modes share a temperature.
+
+  One accent only (ember, hue ~48). The four reconciliation states keep their
+  conventional semantics and are pushed away from the accent hue so an "amber
+  needs-review" chip can never read as brand chrome:
+    matched ~148 (green) · unmatched ~27 (red) · review ~88 (yellow-amber)
+    verified ~235 (blue) · accent ~48 (ember)
 */
 :root {
-  --radius: 0.375rem;
+  --radius: 0.5rem;
 
-  --background: oklch(0.9846 0.0037 92);
-  --foreground: oklch(0.2178 0.0143 252);
+  --background: oklch(0.9814 0.006 85);
+  --foreground: oklch(0.2183 0.011 60);
 
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.2178 0.0143 252);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.2178 0.0143 252);
+  --card: oklch(1 0.0015 85);
+  --card-foreground: oklch(0.2183 0.011 60);
+  --popover: oklch(1 0.0015 85);
+  --popover-foreground: oklch(0.2183 0.011 60);
 
-  --primary: oklch(0.4211 0.0803 178);
-  --primary-foreground: oklch(0.9846 0.0037 92);
+  --primary: oklch(0.5842 0.1742 45);
+  --primary-foreground: oklch(0.9902 0.004 85);
 
-  --secondary: oklch(0.9563 0.0055 250);
-  --secondary-foreground: oklch(0.2178 0.0143 252);
+  --secondary: oklch(0.9531 0.0075 80);
+  --secondary-foreground: oklch(0.2183 0.011 60);
 
-  --muted: oklch(0.9563 0.0055 250);
-  --muted-foreground: oklch(0.5133 0.0166 252);
+  --muted: oklch(0.9531 0.0075 80);
+  --muted-foreground: oklch(0.5104 0.0142 62);
 
-  --accent: oklch(0.9401 0.0182 178);
-  --accent-foreground: oklch(0.3211 0.0603 178);
+  --accent: oklch(0.9448 0.0281 60);
+  --accent-foreground: oklch(0.4412 0.1421 42);
 
-  --destructive: oklch(0.5142 0.1687 27);
-  --border: oklch(0.9018 0.0064 252);
-  --input: oklch(0.9018 0.0064 252);
-  --ring: oklch(0.4211 0.0803 178);
+  --destructive: oklch(0.5341 0.1861 27);
+  --border: oklch(0.8961 0.0085 75);
+  --input: oklch(0.8961 0.0085 75);
+  --ring: oklch(0.5842 0.1742 45);
 
-  --state-matched: oklch(0.5321 0.1121 158);
-  --state-matched-bg: oklch(0.9601 0.0304 158);
-  --state-unmatched: oklch(0.5142 0.1687 27);
-  --state-unmatched-bg: oklch(0.9583 0.0271 27);
-  --state-review: oklch(0.6021 0.1284 78);
-  --state-review-bg: oklch(0.9631 0.0433 82);
-  --state-verified: oklch(0.5011 0.1002 232);
-  --state-verified-bg: oklch(0.9571 0.0261 232);
+  --state-matched: oklch(0.5218 0.1244 148);
+  --state-matched-bg: oklch(0.9542 0.0361 148);
+  --state-unmatched: oklch(0.5341 0.1861 27);
+  --state-unmatched-bg: oklch(0.9531 0.0291 27);
+  --state-review: oklch(0.6012 0.1288 88);
+  --state-review-bg: oklch(0.9604 0.0451 90);
+  --state-verified: oklch(0.5074 0.1082 235);
+  --state-verified-bg: oklch(0.9542 0.0281 235);
 
-  --chart-1: oklch(0.5321 0.1121 158);
-  --chart-2: oklch(0.4211 0.0803 178);
-  --chart-3: oklch(0.6021 0.1284 78);
-  --chart-4: oklch(0.5142 0.1687 27);
-  --chart-5: oklch(0.5133 0.0166 252);
+  --chart-1: oklch(0.5842 0.1742 45);
+  --chart-2: oklch(0.5218 0.1244 148);
+  --chart-3: oklch(0.5074 0.1082 235);
+  --chart-4: oklch(0.6012 0.1288 88);
+  --chart-5: oklch(0.5104 0.0142 62);
 
-  --sidebar: oklch(0.9701 0.0044 92);
-  --sidebar-foreground: oklch(0.2178 0.0143 252);
-  --sidebar-primary: oklch(0.4211 0.0803 178);
-  --sidebar-primary-foreground: oklch(0.9846 0.0037 92);
-  --sidebar-accent: oklch(0.9401 0.0182 178);
-  --sidebar-accent-foreground: oklch(0.3211 0.0603 178);
-  --sidebar-border: oklch(0.9018 0.0064 252);
-  --sidebar-ring: oklch(0.4211 0.0803 178);
+  --sidebar: oklch(0.9672 0.0071 82);
+  --sidebar-foreground: oklch(0.2183 0.011 60);
+  --sidebar-primary: oklch(0.5842 0.1742 45);
+  --sidebar-primary-foreground: oklch(0.9902 0.004 85);
+  --sidebar-accent: oklch(0.9448 0.0281 60);
+  --sidebar-accent-foreground: oklch(0.4412 0.1421 42);
+  --sidebar-border: oklch(0.8961 0.0085 75);
+  --sidebar-ring: oklch(0.5842 0.1742 45);
+
+  --surface-veil: oklch(0.5842 0.1742 45 / 0.06);
 }
 
 .dark {
-  --background: oklch(0.1783 0.0089 252);
-  --foreground: oklch(0.9601 0.0043 92);
+  /* Never pure #000 — OLED smear, and it kills the warm cast. */
+  --background: oklch(0.1652 0.0061 62);
+  --foreground: oklch(0.9483 0.009 85);
 
-  --card: oklch(0.2178 0.0107 252);
-  --card-foreground: oklch(0.9601 0.0043 92);
-  --popover: oklch(0.2178 0.0107 252);
-  --popover-foreground: oklch(0.9601 0.0043 92);
+  --card: oklch(0.2064 0.0072 62);
+  --card-foreground: oklch(0.9483 0.009 85);
+  --popover: oklch(0.2064 0.0072 62);
+  --popover-foreground: oklch(0.9483 0.009 85);
 
-  --primary: oklch(0.7212 0.0987 178);
-  --primary-foreground: oklch(0.1783 0.0089 252);
+  --primary: oklch(0.7048 0.1791 48);
+  --primary-foreground: oklch(0.1652 0.0061 62);
 
-  --secondary: oklch(0.2681 0.0121 252);
-  --secondary-foreground: oklch(0.9601 0.0043 92);
+  --secondary: oklch(0.2564 0.0084 62);
+  --secondary-foreground: oklch(0.9483 0.009 85);
 
-  --muted: oklch(0.2681 0.0121 252);
-  --muted-foreground: oklch(0.6821 0.0154 252);
+  --muted: oklch(0.2564 0.0084 62);
+  --muted-foreground: oklch(0.7108 0.0141 70);
 
-  --accent: oklch(0.3012 0.0341 178);
-  --accent-foreground: oklch(0.8821 0.0587 178);
+  --accent: oklch(0.3084 0.0402 50);
+  --accent-foreground: oklch(0.8624 0.1024 55);
 
-  --destructive: oklch(0.6802 0.1587 27);
-  --border: oklch(1 0 0 / 8%);
-  --input: oklch(1 0 0 / 12%);
-  --ring: oklch(0.7212 0.0987 178);
+  --destructive: oklch(0.6841 0.1721 27);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 14%);
+  --ring: oklch(0.7048 0.1791 48);
 
-  --state-matched: oklch(0.7012 0.1201 158);
-  --state-matched-bg: oklch(0.3012 0.0501 158);
-  --state-unmatched: oklch(0.6802 0.1587 27);
-  --state-unmatched-bg: oklch(0.3012 0.0687 27);
-  --state-review: oklch(0.7621 0.1284 78);
-  --state-review-bg: oklch(0.3121 0.0584 78);
-  --state-verified: oklch(0.7011 0.1102 232);
-  --state-verified-bg: oklch(0.3011 0.0561 232);
+  --state-matched: oklch(0.7361 0.1621 148);
+  --state-matched-bg: oklch(0.3024 0.0561 148);
+  --state-unmatched: oklch(0.6841 0.1721 27);
+  --state-unmatched-bg: oklch(0.3041 0.0684 27);
+  --state-review: oklch(0.8021 0.1401 88);
+  --state-review-bg: oklch(0.3164 0.0581 88);
+  --state-verified: oklch(0.7112 0.1181 235);
+  --state-verified-bg: oklch(0.3042 0.0562 235);
 
-  --chart-1: oklch(0.7012 0.1201 158);
-  --chart-2: oklch(0.7212 0.0987 178);
-  --chart-3: oklch(0.7621 0.1284 78);
-  --chart-4: oklch(0.6802 0.1587 27);
-  --chart-5: oklch(0.6821 0.0154 252);
+  --chart-1: oklch(0.7048 0.1791 48);
+  --chart-2: oklch(0.7361 0.1621 148);
+  --chart-3: oklch(0.7112 0.1181 235);
+  --chart-4: oklch(0.8021 0.1401 88);
+  --chart-5: oklch(0.7108 0.0141 70);
 
-  --sidebar: oklch(0.2178 0.0107 252);
-  --sidebar-foreground: oklch(0.9601 0.0043 92);
-  --sidebar-primary: oklch(0.7212 0.0987 178);
-  --sidebar-primary-foreground: oklch(0.1783 0.0089 252);
-  --sidebar-accent: oklch(0.3012 0.0341 178);
-  --sidebar-accent-foreground: oklch(0.8821 0.0587 178);
-  --sidebar-border: oklch(1 0 0 / 8%);
-  --sidebar-ring: oklch(0.7212 0.0987 178);
+  --sidebar: oklch(0.2064 0.0072 62);
+  --sidebar-foreground: oklch(0.9483 0.009 85);
+  --sidebar-primary: oklch(0.7048 0.1791 48);
+  --sidebar-primary-foreground: oklch(0.1652 0.0061 62);
+  --sidebar-accent: oklch(0.3084 0.0402 50);
+  --sidebar-accent-foreground: oklch(0.8624 0.1024 55);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.7048 0.1791 48);
+
+  --surface-veil: oklch(0.7048 0.1791 48 / 0.08);
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
   }
-  body {
-    @apply bg-background text-foreground;
-  }
+
   html {
     @apply font-sans;
+    /* Native smooth scroll — no JS scroll-jacking library, no extra bundle. */
+    scroll-behavior: smooth;
+    /* Sticky navbar is 4rem; anchors land clear of it. */
+    scroll-padding-top: 5.5rem;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
   }
 
   /* Tabular figures for aligned financial columns. */
@@ -187,8 +231,121 @@
     font-variant-numeric: tabular-nums;
     font-feature-settings: "tnum" 1;
   }
+}
 
+@layer components {
+  /* ---- Editorial display type ------------------------------------------ */
+  .display {
+    font-family: var(--font-display), Georgia, "Times New Roman", serif;
+    font-weight: 400;
+    letter-spacing: -0.018em;
+    line-height: 0.98;
+  }
+
+  .eyebrow {
+    @apply inline-flex items-center gap-2 rounded-full border border-primary/30 px-3.5 py-1.5;
+    @apply font-mono text-[0.6875rem] font-medium uppercase tracking-[0.16em] text-primary;
+    background: var(--surface-veil);
+  }
+
+  /* ---- Section rhythm --------------------------------------------------- */
+  .section {
+    @apply relative px-5 py-24 sm:px-8 md:py-32;
+    /* Let the browser skip painting offscreen sections — this is what keeps
+       long-page scrolling at 60fps on lower-powered machines. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 720px;
+  }
+
+  .section-shell {
+    @apply mx-auto w-full max-w-6xl;
+  }
+
+  /* ---- Scroll reveal ---------------------------------------------------- */
+  .reveal {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0);
+    transition:
+      opacity 0.75s var(--ease-out-expo),
+      transform 0.75s var(--ease-out-expo);
+    transition-delay: var(--reveal-delay, 0ms);
+    will-change: opacity, transform;
+  }
+
+  .reveal[data-shown="true"] {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+    will-change: auto;
+  }
+
+  /* ---- Marquee ---------------------------------------------------------- */
+  .marquee {
+    @apply relative flex overflow-hidden;
+    /* Edge fade, both directions, no gradient overlay elements needed. */
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent,
+      black 8%,
+      black 92%,
+      transparent
+    );
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      black 8%,
+      black 92%,
+      transparent
+    );
+  }
+
+  .marquee-track {
+    @apply flex w-max shrink-0 items-stretch gap-5;
+    animation: var(--animate-marquee);
+    /* Promote to its own layer so the scroll of the page doesn't repaint it. */
+    transform: translate3d(0, 0, 0);
+    backface-visibility: hidden;
+  }
+
+  .marquee-track[data-direction="reverse"] {
+    animation: var(--animate-marquee-reverse);
+  }
+
+  .marquee:hover .marquee-track,
+  .marquee:focus-within .marquee-track {
+    animation-play-state: paused;
+  }
+
+  /* ---- Hero glow -------------------------------------------------------- */
+  .ember-glow {
+    @apply pointer-events-none absolute -z-10 rounded-full;
+    /* Small radius + low opacity. Big backdrop-blur halos are the single most
+       expensive thing you can put behind a scrolling page. */
+    background: radial-gradient(
+      circle,
+      var(--surface-veil) 0%,
+      transparent 68%
+    );
+    filter: blur(56px);
+  }
+
+  .hairline {
+    @apply h-px w-full border-0;
+    background: linear-gradient(
+      to right,
+      transparent,
+      var(--border) 18%,
+      var(--border) 82%,
+      transparent
+    );
+  }
+}
+
+@layer base {
   @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+
     *,
     *::before,
     *::after {
@@ -196,6 +353,22 @@
       animation-iteration-count: 1 !important;
       transition-duration: 0.01ms !important;
       scroll-behavior: auto !important;
+    }
+
+    .reveal {
+      opacity: 1;
+      transform: none;
+    }
+
+    /* A marquee that can't animate must not clip its content away. */
+    .marquee {
+      overflow-x: auto;
+      -webkit-mask-image: none;
+      mask-image: none;
+    }
+
+    .marquee-track {
+      animation: none;
     }
   }
 }

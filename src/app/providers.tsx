@@ -8,12 +8,12 @@ import { QueryProvider } from "./query-provider";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   return (
-    <ThemeProvider attribute="class" defaultTheme="light" enableSystem>
+    <ThemeProvider attribute="class" defaultTheme="dark" enableSystem>
       <QueryProvider>
         <TooltipProvider>
           <Toaster />
           <Navbar />
-          {children}
+          <main id="main">{children}</main>
         </TooltipProvider>
       </QueryProvider>
     </ThemeProvider>
